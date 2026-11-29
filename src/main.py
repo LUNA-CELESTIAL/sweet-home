@@ -346,12 +346,25 @@ def main():
                 note("none", "free time: nothing pending")
                 return False
 
+            def report_failure(name: str, exc: Exception):
+                # A failed job is never silent (2026-11-29): the
+                # work channel hears about it when it happens. The
+                # 2026-11-28 diary vanished without a word because
+                # nothing reported job failures anywhere.
+                try:
+                    poster.post("work", "ルナ",
+                                f"ジョブ『{name}』が失敗したよ: {exc!r}\n"
+                                "このジョブは今日は出ていない。ログを見てね。")
+                except Exception:
+                    pass
+
             print_queue_inventory(ROOT / "out")
             executor.run(day_jobs(day, site_export_path=ROOT / "export" / "diary.json"),
                          skip=done | started, on_done=mark_done,
                          on_start=mark_started,
                          paused=lambda: (ROOT / "out" / "PAUSE").exists(),
-                         idle=idle_free_time)
+                         idle=idle_free_time,
+                         on_fail=report_failure)
             print(f"day complete ({today})")
             # sleep to just past midnight, then build the next day
             now = datetime.datetime.now(TZ)

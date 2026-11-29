@@ -10,6 +10,8 @@ once.
 
 import json
 import re
+import time
+import urllib.error
 import urllib.request
 
 
@@ -48,12 +50,25 @@ class OllamaClient:
 
     def generate(self, prompt: str, speaker_id: str = "") -> str:
         body = json.dumps({"model": self.model, "prompt": prompt, "stream": False}).encode()
-        req = urllib.request.Request(
-            f"{self.base_url}/api/generate", data=body,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=300) as res:
-            return clean_response(json.loads(res.read())["response"])
+        # One retry on a transient stall (2026-11-29): a single
+        # 300-second timeout used to be fatal to whatever job
+        # called us — the 2026-11-28 diary died this way. A wedged
+        # request often succeeds on a fresh attempt; two stalls in
+        # a row are a real outage and may raise to the caller.
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            req = urllib.request.Request(
+                f"{self.base_url}/api/generate", data=body,
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300) as res:
+                    return clean_response(json.loads(res.read())["response"])
+            except (TimeoutError, urllib.error.URLError, OSError) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(20)
+        raise last_exc  # type: ignore[misc]
 
     def release(self) -> None:
         """Unload the model from VRAM (keep_alive: 0), the way

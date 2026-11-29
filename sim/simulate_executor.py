@@ -171,6 +171,62 @@ def main():
     ex9.run([TimedJob(20 * 60, "evening duty", lambda: ran9.append("duty"),
                       heavy=True, protected=True)])
     assert ran9 == ["duty"], ran9
+
+    # A job that raises fails in place (2026-11-29): run() does not
+    # propagate, later jobs still run, on_fail hears about it, and
+    # the failed job is never reported done. (The 2026-11-28 diary
+    # died the old way: the exception killed the process, and the
+    # started-record skipped the diary on every later boot.)
+    clock10 = FakeClock()
+    ran10: list[str] = []
+    done10: list[str] = []
+    failed10: list[tuple[str, str]] = []
+
+    def boom():
+        raise TimeoutError("timed out")
+
+    ex10 = Executor(clock10.now, clock10.sleep, temp_c=lambda: 50.0, temp_limit_c=85)
+    log10 = ex10.run([TimedJob(0, "diary", boom),
+                      TimedJob(0, "after", lambda: ran10.append("after"))],
+                     on_done=done10.append,
+                     on_fail=lambda n, e: failed10.append((n, type(e).__name__)))
+    assert ran10 == ["after"], ran10
+    assert done10 == ["after"], done10
+    assert failed10 == [("diary", "TimeoutError")], failed10
+    assert any(e["action"] == "failed" and e["name"] == "diary" for e in log10)
+
+    # A job with retries=1 that fails once and then succeeds runs
+    # clean: done fires, on_fail does not.
+    calls11 = {"n": 0}
+    done11: list[str] = []
+    failed11: list[str] = []
+
+    def flaky():
+        calls11["n"] += 1
+        if calls11["n"] == 1:
+            raise TimeoutError("timed out")
+
+    ex11 = Executor(FakeClock().now, FakeClock().sleep,
+                    temp_c=lambda: 50.0, temp_limit_c=85)
+    ex11.run([TimedJob(0, "diary", flaky, retries=1)],
+             on_done=done11.append, on_fail=lambda n, e: failed11.append(n))
+    assert calls11["n"] == 2 and done11 == ["diary"] and failed11 == [], \
+        (calls11, done11, failed11)
+
+    # A job with retries=1 that keeps failing is attempted twice,
+    # reported once, and never marked done.
+    calls12 = {"n": 0}
+    failed12: list[str] = []
+
+    def always():
+        calls12["n"] += 1
+        raise TimeoutError("timed out")
+
+    ex12 = Executor(FakeClock().now, FakeClock().sleep,
+                    temp_c=lambda: 50.0, temp_limit_c=85)
+    ex12.run([TimedJob(0, "diary", always, retries=1)],
+             on_fail=lambda n, e: failed12.append(n))
+    assert calls12["n"] == 2 and failed12 == ["diary"], (calls12, failed12)
     print("ALL CHECKS PASSED")
 
 

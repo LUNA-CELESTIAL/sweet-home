@@ -23,6 +23,8 @@ class TimedJob:
     fn: Callable[[], None]
     heavy: bool = False
     protected: bool = False  # duty: runs even when hot
+    retries: int = 0  # extra attempts after a failure (diary: 1)
+    retry_wait_minutes: float = 5
 
 
 class Executor:
@@ -89,7 +91,8 @@ class Executor:
             on_done: Callable[[str], None] | None = None,
             on_start: Callable[[str], None] | None = None,
             paused: Callable[[], bool] | None = None,
-            idle: Callable[[], bool] | None = None) -> list[dict]:
+            idle: Callable[[], bool] | None = None,
+            on_fail: Callable[[str, Exception], None] | None = None) -> list[dict]:
         skip = skip or set()
         for job in sorted(jobs, key=lambda j: j.at):
             if job.name in skip:
@@ -135,7 +138,43 @@ class Executor:
                 # restarted mid-job, the next boot skips this job
                 # instead of re-running it from the top.
                 on_start(job.name)
-            job.fn()
+            # A job's failure must never take the house down with
+            # it (2026-11-29): the 2026-11-28 diary died on a
+            # 300-second LLM timeout, the exception escaped run()
+            # and killed the process, and the started-record then
+            # skipped the diary on every later boot — the day
+            # "completed" with no diary and no word about it. Jobs
+            # now fail in place: log it, retry if the job allows,
+            # report via on_fail, and the day goes on.
+            failed_exc: Exception | None = None
+            attempts = 0
+            while True:
+                try:
+                    job.fn()
+                    failed_exc = None
+                    break
+                except Exception as exc:  # the guard is the point
+                    attempts += 1
+                    failed_exc = exc
+                    if attempts <= job.retries:
+                        print(f"job '{job.name}': failed (attempt "
+                              f"{attempts}: {exc!r}) — retrying in "
+                              f"{job.retry_wait_minutes:g} min", flush=True)
+                        self.log.append({"name": job.name, "action": "retry",
+                                         "attempt": attempts, "at": self.now()})
+                        self.sleep(job.retry_wait_minutes)
+                        continue
+                    break
+            if failed_exc is not None:
+                self.log.append({"name": job.name, "action": "failed",
+                                 "error": repr(failed_exc), "at": self.now()})
+                print(f"job '{job.name}': FAILED ({failed_exc!r})", flush=True)
+                if on_fail is not None:
+                    try:
+                        on_fail(job.name, failed_exc)
+                    except Exception:
+                        pass
+                continue
             self.log.append({"name": job.name, "action": "run", "at": self.now()})
             print(f"job '{job.name}': done", flush=True)
             if on_done is not None:
@@ -162,5 +201,6 @@ def day_jobs(day, site_export_path=None) -> list[TimedJob]:
         TimedJob(12 * 60 + 30, "living 2", lambda: day.living()),
         TimedJob(14 * 60 + 30, "living 3", lambda: day.living()),
         TimedJob(20 * 60, "evening duty", day.evening, heavy=True, protected=True),
-        TimedJob(21 * 60 + 30, "diary", lambda: day.diary(site_export_path)),
+        TimedJob(21 * 60 + 30, "diary", lambda: day.diary(site_export_path),
+                 retries=1),
     ]

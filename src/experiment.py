@@ -315,6 +315,20 @@ def extract_frame_sheet(video_path: Path) -> Path | None:
         return None
 
 
+def extract_last_frame(video_path: Path) -> Path | None:
+    """The final frame of a take, as a still — the hinge a chained
+    continuation (vlog 継続） starts from. None on any failure."""
+    frame = video_path.with_name(video_path.stem + "-last.png")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-sseof", "-0.1", "-i", str(video_path),
+             "-frames:v", "1", str(frame)],
+            check=True, capture_output=True, timeout=120)
+        return frame if frame.exists() else None
+    except Exception:
+        return None
+
+
 def run_pending(out_dir: Path, video, poster) -> bool:
     """Run the oldest pending experiment, if any. Returns True when
     one ran (time was consumed). Failure is reported to the work

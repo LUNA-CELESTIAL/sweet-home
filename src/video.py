@@ -198,6 +198,38 @@ class ComfyUIClient:
         return self._run_workflow(workflow, out_path, kinds=("images",),
                                   pace_seconds=self.image_pace_seconds)
 
+    def upload_image(self, image_path: Path, name: str) -> str:
+        """Upload an image into ComfyUI's input folder (multipart
+        POST /upload/image) and return the name the workflow's
+        image node should use. Born for vlog chaining: the last
+        frame of a previous take is produced on this side of the
+        API, so it has to be carried over explicitly — files the
+        house did not place in the input folder itself are not
+        visible to ComfyUI."""
+        boundary = "----sweet-home-upload"
+        body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; "
+            f"name=\"type\"\r\n\r\ninput\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; "
+            f"name=\"overwrite\"\r\n\r\ntrue\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; "
+            f"name=\"image\"; filename=\"{name}\"\r\n"
+            f"Content-Type: image/png\r\n\r\n"
+        ).encode() + Path(image_path).read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+        req = urllib.request.Request(
+            self.base_url + "/upload/image", data=body, method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as res:
+                out = json.loads(res.read())
+        except urllib.error.HTTPError as e:
+            body_text = e.read().decode("utf-8", "replace")[:2000]
+            raise RuntimeError(
+                f"ComfyUI /upload/image -> HTTP {e.code}: {body_text}") from e
+        stored = out.get("name") or name
+        sub = out.get("subfolder") or ""
+        return f"{sub}/{stored}" if sub else stored
+
     def _run_workflow(self, workflow: dict, out_path: Path,
                       kinds=("videos", "gifs", "images"),
                       pace_seconds: float | None = None) -> Path:

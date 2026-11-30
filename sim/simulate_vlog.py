@@ -42,6 +42,7 @@ MEMO_EDIT = ("上映メモ：蕾のそばで静かに見ていて、最後に小
 class FakeVideo:
     def __init__(self, fail: bool = False):
         self.calls = []
+        self.uploads = []
         self.fail = fail
 
     def generate_raw(self, prompt, seed, out_path, image, duration):
@@ -51,6 +52,19 @@ class FakeVideo:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(b"fake mp4")
         return out_path
+
+    def upload_image(self, image_path, name):
+        self.uploads.append((str(image_path), name))
+        return name
+
+
+CHAINED = """vlog：駆け寄って、手を振る
+継続：555
+意図：駆け寄るの最終フレームから続けて、場面がつながるか確かめる
+画像：fullbody_luna.png
+尺：5
+プロンプト：
+Starting from the close-up she arrived at, she waves at the camera."""
 
 
 def main():
@@ -68,6 +82,9 @@ def main():
     # Presentation fields and the edit vocabulary.
     themed = parse_vlog_request(THEMED)
     assert themed["theme"] == "そばにいる、という日常", themed
+    chained_req = parse_vlog_request(CHAINED)
+    assert chained_req["chain_from"] == "555", chained_req
+    assert req["chain_from"] == ""  # optional, defaults to no chain
     assert themed["highlight"].startswith("最後の"), themed
     assert req["theme"] == "" and req["highlight"] == ""  # optional
     body, edit_text = split_memo_edit(parse_memo(MEMO_EDIT))
@@ -314,6 +331,44 @@ def main():
         assert vlog.requests_by_state(out, "failed"), "edit failure not closed"
         assert not [p for p in poster_f.posts if p["channel"] == "vlog"]
         assert any("編集が失敗" in p["text"] for p in poster_f.posts), poster_f.posts
+    # Chaining: a 継続 request starts from the source take's last
+    # frame (extracted, uploaded), never from its plain anchor.
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td)
+        vlog.extract_frame_sheet = lambda p: None
+
+        def fake_last_frame(video_path):
+            frame = video_path.with_name(video_path.stem + "-last.png")
+            frame.write_bytes(b"png")
+            return frame
+
+        vlog.extract_last_frame = fake_last_frame
+        src = parse_vlog_request(REQUEST)
+        src["id"] = "555"
+        src["state"] = "screened"
+        vlog._save(vlog._req_dir(out) / "555.json", src)
+        (vlog._req_dir(out) / "555.mp4").write_bytes(b"src mp4")
+        chained = parse_vlog_request(CHAINED)
+        chained["id"] = "777"
+        vlog._save(vlog._req_dir(out) / "777.json", chained)
+        video_c = FakeVideo()
+        poster_c = ConsolePoster()
+        assert vlog.run_stage1(out, video_c, poster_c) is True
+        assert video_c.uploads and video_c.uploads[0][1] == "chain_777.png", video_c.uploads
+        assert video_c.calls[0][1] == "chain_777.png", video_c.calls
+        assert vlog.requests_by_state(out, "previewed"), "chained take not previewed"
+
+        # Missing source: the take fails loudly and nothing renders.
+        orphan = parse_vlog_request(CHAINED.replace("継続：555", "継続：999"))
+        orphan["id"] = "888"
+        vlog._save(vlog._req_dir(out) / "888.json", orphan)
+        video_o = FakeVideo()
+        poster_o = ConsolePoster()
+        assert vlog.run_stage1(out, video_o, poster_o) is True
+        assert video_o.calls == [] and video_o.uploads == [], video_o.calls
+        assert vlog.requests_by_state(out, "failed"), "orphan chain not closed as failed"
+        assert not [p for p in poster_o.posts if p["channel"] == "vlog"]
+
     print("ALL CHECKS PASSED")
 
 

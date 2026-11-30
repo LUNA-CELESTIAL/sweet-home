@@ -29,7 +29,7 @@ from pathlib import Path
 
 import cycle
 import edit as edit_mod
-from experiment import extract_frame_sheet
+from experiment import extract_frame_sheet, extract_last_frame
 from generate import _persona_block
 from personas import PERSONAS
 from session import extract_line, is_broken_line
@@ -46,10 +46,14 @@ def parse_vlog_request(content: str) -> dict | None:
     title = re.sub(r"^vlog[:：]", "", lines[0]).strip()
     intent, image, duration = "", DEFAULT_IMAGE, 5.0
     theme, highlight = "", ""
+    chain = ""
     prompt_lines: list[str] = []
     in_prompt = False
     for ln in lines[1:]:
         s = ln.strip()
+        if s.startswith("継続"):
+            chain = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            continue
         if s.startswith("テーマ"):
             theme = s.split("：", 1)[-1].split(":", 1)[-1].strip()
             continue
@@ -77,7 +81,8 @@ def parse_vlog_request(content: str) -> dict | None:
         return None
     return {"title": title, "intent": intent, "theme": theme,
             "highlight": highlight, "image": image,
-            "duration": duration, "prompt": prompt, "state": "pending"}
+            "duration": duration, "prompt": prompt, "state": "pending",
+            "chain_from": chain}
 
 
 def parse_memo(content: str) -> str | None:
@@ -253,6 +258,25 @@ class VlogWatcher:
             time.sleep(interval_seconds)
 
 
+def _resolve_chain(out_dir: Path, chain_from: str) -> Path:
+    """Find the source take's request file for a 継続 (continuation)
+    request: by request id (the file stem), or by title substring.
+    Raises ValueError when nothing matches — a continuation that
+    silently started from the plain anchor would fake the result,
+    so a missing source must fail the take, loudly."""
+    req_dir = _req_dir(out_dir)
+    direct = req_dir / f"{chain_from}.json"
+    if direct.exists():
+        return direct
+    for p in sorted(req_dir.glob("*.json")):
+        try:
+            if chain_from and chain_from in (_load(p).get("title") or ""):
+                return p
+        except Exception:
+            continue
+    raise ValueError(f"継続元のテイクが見つからない: {chain_from}")
+
+
 def run_stage1(out_dir: Path, video, poster) -> bool:
     """Generate the oldest pending request and preview it in the
     work channel. Failure closes the request and reaches only the
@@ -264,8 +288,20 @@ def run_stage1(out_dir: Path, video, poster) -> bool:
     print(f"vlog: stage 1 (render) starting '{req['title']}'", flush=True)
     out_video = _req_dir(out_dir) / f"{path.stem}.mp4"
     try:
+        image = req["image"]
+        if req.get("chain_from"):
+            src_path = _resolve_chain(out_dir, req["chain_from"])
+            src_video = _req_dir(out_dir) / f"{src_path.stem}.mp4"
+            if not src_video.exists():
+                raise ValueError(f"継続元の動画が無い: {src_video.name}")
+            frame = extract_last_frame(src_video)
+            if frame is None:
+                raise ValueError("継続元の最終フレームを切り出せなかった")
+            image = video.upload_image(frame, f"chain_{path.stem}.png")
+            print(f"vlog: chaining '{req['title']}' from take "
+                  f"{src_path.stem} (image={image})", flush=True)
         video.generate_raw(req["prompt"], abs(hash(path.stem)) % 100_000,
-                           out_video, req["image"], req["duration"])
+                           out_video, image, req["duration"])
         sheet = extract_frame_sheet(out_video)
         poster.post(
             "work", "vlog",

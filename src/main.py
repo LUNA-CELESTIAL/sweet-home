@@ -340,7 +340,7 @@ def main():
                 event = _vlog.run_stage2(ROOT / "out", llm, poster, today,
                                          int(now_minutes()))
                 if event is not None:
-                    day.events.append(event)
+                    day.record(event)
                     idle_state["last"] = "ran"
                     return True
                 note("none", "free time: nothing pending")

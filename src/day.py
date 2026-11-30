@@ -69,6 +69,19 @@ class Day:
         # room. The diary is written from this, and only this.
         self.events = list(events) if events else []
         self.out_dir = out_dir
+        if not self.events:
+            # Rehydrate after a mid-day restart: the pool is
+            # persisted on every record() (below), so a fresh Day
+            # for the same date picks up where the old process
+            # left off instead of writing a diary from the evening
+            # alone (2026-11-30).
+            try:
+                saved = json.loads(
+                    self._events_path().read_text(encoding="utf-8"))
+                if isinstance(saved, list):
+                    self.events = saved
+            except Exception:
+                pass
         # A fresh share from this morning (a video, a link) can take
         # over the living room's topic; loaded lazily at the first
         # cluster, because shares arrive after the morning duty.
@@ -95,6 +108,26 @@ class Day:
         self.llm_release = llm_release
         self.result: dict = {}
         out_dir.mkdir(parents=True, exist_ok=True)
+
+    def _events_path(self) -> Path:
+        return self.out_dir / f"events-{self.date.isoformat()}.json"
+
+    def _save_events(self) -> None:
+        try:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            self._events_path().write_text(
+                json.dumps(self.events, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass  # persistence is a safety net, never a new failure
+
+    def record(self, event: dict) -> None:
+        """Append to the day's pool and persist it in the same
+        breath. The pool used to live only in this process, so a
+        mid-day restart (a code update, a crash) emptied the diary
+        even though every job itself was protected — 2026-11-30,
+        the diary held only the evening duty."""
+        self.events.append(event)
+        self._save_events()
 
     def _duty_with_media(self, member: dict, slot: str, text: str):
         voice_path = video_path = None
@@ -131,7 +164,7 @@ class Day:
         self._release()  # hand VRAM to the video render that follows
         self._duty_with_media(member, "morning", text)
         self.result["morning"] = text
-        self.events.append({"minutes": MORNING_MINUTES, "member": member["name"],
+        self.record({"minutes": MORNING_MINUTES, "member": member["name"],
                             "topic": "朝の当番", "quote": text})
 
     def _effective_living_seed(self) -> dict | None:
@@ -149,7 +182,7 @@ class Day:
                 except Exception:
                     self._living_seed = None
             if share_seed:
-                self.events.append({
+                self.record({
                     "minutes": MORNING_MINUTES + 30,
                     "member": share_seed["sourceMember"],
                     "topic": share_seed["topic"],
@@ -199,7 +232,7 @@ class Day:
             closing = next(
                 (t for t in reversed(transcript)
                  if t["name"] == seed["sourceMember"]), transcript[-1])
-            self.events.append({
+            self.record({
                 "minutes": LIVING_TIMES[idx], "member": seed["sourceMember"],
                 "topic": seed["topic"], "quote": closing["text"], "open": True})
         self._release()
@@ -210,7 +243,7 @@ class Day:
         self._release()  # hand VRAM to the video render that follows
         self._duty_with_media(member, "evening", text)
         self.result["evening"] = text
-        self.events.append({"minutes": EVENING_MINUTES, "member": member["name"],
+        self.record({"minutes": EVENING_MINUTES, "member": member["name"],
                             "topic": "夜の当番", "quote": text})
 
     def diary(self, site_export_path: Path | None = None):

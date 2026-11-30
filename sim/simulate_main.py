@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from day import run_day  # noqa: E402
+from day import Day, run_day  # noqa: E402
 from llm import FakeLLM  # noqa: E402
 from main import DEMO_EVENTS, DEMO_SEED  # noqa: E402
 from poster import ConsolePoster  # noqa: E402
@@ -76,6 +76,19 @@ def main():
         assert result["seed"] is None, result["seed"]
         assert voice.calls == [("kohaku", "2026-11-23-morning.wav"),
                                ("stella", "2026-11-23-evening.wav")], voice.calls
+    # Event pool persistence: a mid-day restart must not empty the
+    # diary (2026-11-30 — the diary held only the evening duty).
+    # A second Day for the same date/out_dir rehydrates the pool.
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td)
+        d1 = Day(FakeLLM({}), ConsolePoster(), datetime.date(2026, 11, 30),
+                 None, None, [], out)
+        d1.record({"minutes": 570, "member": "ひな", "topic": "朝の当番",
+                   "quote": "おはよう"})
+        d2 = Day(FakeLLM({}), ConsolePoster(), datetime.date(2026, 11, 30),
+                 None, None, [], out)
+        assert [e["topic"] for e in d2.events] == ["朝の当番"], d2.events
+
     print("ALL CHECKS PASSED")
 
 

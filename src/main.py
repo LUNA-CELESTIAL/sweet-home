@@ -343,6 +343,9 @@ def main():
                     day.record(event)
                     idle_state["last"] = "ran"
                     return True
+                if _vlog.run_stagnation_check(ROOT / "out", poster):
+                    idle_state["last"] = "ran"
+                    return True
                 note("none", "free time: nothing pending")
                 return False
 

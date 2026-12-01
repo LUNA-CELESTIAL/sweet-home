@@ -6,6 +6,7 @@ Run: python3 sim/simulate_vlog.py  (stdlib only)
 """
 
 import datetime
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -269,6 +270,63 @@ def main():
         assert len(ready) == 1 and ready[0][0].stem == "61", ready
         still = vlog.requests_by_state(out, "previewed")
         assert len(still) == 1 and still[0][0].stem == "60", still
+
+    # Memo receipts: every memo gets a visible outcome in the work
+    # channel — a receipt when it attaches, a no-address notice
+    # when it does not (2026-12-01: silent memos wedged the line).
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td)
+        r = parse_vlog_request(REQUEST)
+        r["id"] = "80"
+        r["state"] = "previewed"
+        vlog._save(vlog._req_dir(out) / "80.json", r)
+        posts: list[str] = []
+        batches_a = [
+            [{"id": "81", "author": {"id": "bot"}, "content": "プレビュー投稿"}],
+            [{"id": "82", "author": {"id": "bot"}, "content": MEMO}],
+            [{"id": "83", "author": {"id": "bot"}, "content": MEMO}],
+        ]
+        state_a = {"i": 0}
+
+        def fetch_a(after):
+            b = batches_a[state_a["i"]] if state_a["i"] < len(batches_a) else []
+            state_a["i"] += 1
+            return list(reversed(b))
+
+        watcher_a = VlogWatcher("Bot x", "work", out, out / "state-a.json",
+                                {"owner", "bot"}, fetch=fetch_a)
+        watcher_a._post = posts.append
+        assert watcher_a.poll_once() is None  # baseline
+        assert watcher_a.poll_once() == "memo"
+        assert any("メモ受け取り" in t for t in posts), posts
+        # The take is memo_ready now, so the same memo again has no
+        # address — and that, too, is said out loud.
+        assert watcher_a.poll_once() is None
+        assert any("宛先なし" in t for t in posts), posts
+
+    # Stagnation alert: a take sitting in one state for over 6h
+    # names itself once; a repeat check and a fresh take stay quiet.
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td)
+        r = parse_vlog_request(THEMED)
+        r["id"] = "70"
+        r["state"] = "previewed"
+        p = vlog._req_dir(out) / "70.json"
+        vlog._save(p, r)
+        now = 1_800_000_000.0
+        os.utime(p, (now - 7 * 3600, now - 7 * 3600))
+        poster_s = ConsolePoster()
+        assert vlog.run_stagnation_check(out, poster_s, now_epoch=now) is True
+        texts = [x["text"] for x in poster_s.posts if x["channel"] == "work"]
+        assert any("止まってる" in t and "蕾のそばで" in t for t in texts), texts
+        assert vlog.run_stagnation_check(out, poster_s, now_epoch=now) is False
+        r2 = parse_vlog_request(REQUEST)
+        r2["id"] = "71"
+        r2["state"] = "previewed"
+        p2 = vlog._req_dir(out) / "71.json"
+        vlog._save(p2, r2)
+        os.utime(p2, (now, now))
+        assert vlog.run_stagnation_check(out, poster_s, now_epoch=now) is False
 
     # Presentation + edit: themed request, memo with an edit line.
     # The screening post carries テーマ/見どころ (never 意図), the

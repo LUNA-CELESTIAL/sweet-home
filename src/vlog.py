@@ -182,6 +182,26 @@ class VlogWatcher:
         self.state_path.write_text(
             json.dumps({"last_seen": self.last_seen}), encoding="utf-8")
 
+    def _post(self, text: str) -> None:
+        """A short acknowledgement back into the work channel
+        (same shape as the experiment watcher's). Every screening
+        memo gets a visible outcome — received, or no address —
+        because a memo that vanished silently wedged the whole
+        screening line for a day (2026-11-30/12-01). The texts
+        never start with 「上映メモ」, so the watcher does not
+        mistake its own receipts for new memos."""
+        try:
+            req = urllib.request.Request(
+                f"https://discord.com/api/v10/channels/{self.channel_id}/messages",
+                data=json.dumps({"content": text}).encode("utf-8"),
+                headers={"Authorization": self.token,
+                         "Content-Type": "application/json",
+                         "User-Agent": "sweet-home/0.1"},
+                method="POST")
+            urllib.request.urlopen(req, timeout=30).read()
+        except Exception as e:
+            print(f"vlog watcher: receipt post failed: {e}", flush=True)
+
     def poll_once(self) -> str | None:
         try:
             messages = self.fetch(self.last_seen)
@@ -236,6 +256,7 @@ class VlogWatcher:
                 continue
             memo = parse_memo(content)
             if memo:
+                memo_title = memo.splitlines()[0].strip()
                 previewed = requests_by_state(self.out_dir, "previewed")
                 target = None
                 if len(previewed) == 1:
@@ -248,9 +269,9 @@ class VlogWatcher:
                     # that name. The exactly-one rule alone wedged
                     # the whole screening line on 2026-11-30/12-01:
                     # five previews waited and no memo could attach.
-                    title = memo.splitlines()[0].strip()
                     named = [pr for pr in previewed
-                             if title and title in pr[1].get("title", "")]
+                             if memo_title
+                             and memo_title in pr[1].get("title", "")]
                     if len(named) == 1:
                         target = named[0]
                 if target is not None:
@@ -265,6 +286,19 @@ class VlogWatcher:
                           + (f" (edit: {edit_text})" if edit_text else ""),
                           flush=True)
                     acted = "memo"
+                    self._post(f"メモ受け取り：{req['title']}"
+                               " の上映メモを受け取ったよ")
+                else:
+                    # Never silent: a memo that addresses no waiting
+                    # take is said out loud in the work channel,
+                    # with the waiting titles so the director can
+                    # see what the memo should have named.
+                    waiting = "、".join(
+                        r.get("title", "") for _, r in previewed) or "なし"
+                    print(f"vlog: screening memo matched no waiting "
+                          f"take: '{memo_title}'", flush=True)
+                    self._post(f"宛先なしの上映メモがあったよ：{memo_title}\n"
+                               f"（プレビュー待ち：{waiting}）")
         if messages:
             self._save_state()
         return acted
@@ -438,3 +472,49 @@ def run_stage2(out_dir: Path, llm, poster, date, event_minutes: int) -> dict | N
     quote = impressions[0]["text"] if impressions else req["memo"]
     return {"minutes": event_minutes, "member": "ルナ",
             "topic": req["title"], "quote": quote, "open": True}
+
+
+STUCK_STATES = ("pending", "previewed", "memo_ready", "edited")
+STUCK_AFTER_SECONDS = 6 * 3600
+ALERT_EVERY_SECONDS = 12 * 3600
+
+
+def run_stagnation_check(out_dir: Path, poster, now_epoch: float | None = None) -> bool:
+    """Say out loud when a take sits in one state too long.
+
+    The screening line wedged for a day on 2026-11-30/12-01 while
+    the only trace was a startup log line nobody reads. A take's
+    state file is rewritten at every transition, so its mtime is
+    how long it has been sitting where it is. Stuck takes are
+    named together in one work-channel post, at most once per
+    12h per take. Returns True when a post was made."""
+    now = time.time() if now_epoch is None else now_epoch
+    alerts_path = out_dir / "vlog-alerts.json"
+    try:
+        alerts = json.loads(alerts_path.read_text(encoding="utf-8"))
+    except Exception:
+        alerts = {}
+    stuck = []
+    for state in STUCK_STATES:
+        for path, req in requests_by_state(out_dir, state):
+            age = now - path.stat().st_mtime
+            if age < STUCK_AFTER_SECONDS:
+                continue
+            key = req.get("id") or path.stem
+            if now - float(alerts.get(key, 0)) < ALERT_EVERY_SECONDS:
+                continue
+            alerts[key] = now
+            stuck.append(f"{req.get('title', path.stem)}"
+                         f"（{state}のまま{int(age // 3600)}時間）")
+    if not stuck:
+        return False
+    try:
+        alerts_path.write_text(
+            json.dumps(alerts, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    poster.post("work", "ルナ",
+                "vlogで止まってるテイクがあるよ：\n" + "\n".join(stuck))
+    print(f"vlog: stagnation alert posted ({len(stuck)} stuck)",
+          flush=True)
+    return True

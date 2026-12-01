@@ -238,6 +238,38 @@ def main():
         ready = vlog.requests_by_state(out, "memo_ready")
         assert len(ready) == 1 and ready[0][0].stem == "51", ready
 
+    # Parallel previews: two takes with different titles wait at
+    # once; a memo naming the second take attaches to that one,
+    # not to the oldest (2026-12-01: the exactly-one rule wedged
+    # the screening line when requests were posted in parallel).
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td)
+        for mid, req_text in (("60", REQUEST), ("61", THEMED)):
+            r = parse_vlog_request(req_text)
+            r["id"] = mid
+            r["state"] = "previewed"
+            vlog._save(vlog._req_dir(out) / f"{mid}.json", r)
+        memo_named = "上映メモ：蕾のそばで\n編集：そのまま\nひとこと：蕾のそばで静かに待てた。"
+        batches_p = [
+            [{"id": "62", "author": {"id": "bot"}, "content": "プレビュー投稿"}],
+            [{"id": "63", "author": {"id": "bot"}, "content": memo_named}],
+        ]
+        state_p = {"i": 0}
+
+        def fetch_p(after):
+            b = batches_p[state_p["i"]] if state_p["i"] < len(batches_p) else []
+            state_p["i"] += 1
+            return list(reversed(b))
+
+        watcher_p = VlogWatcher("Bot x", "work", out, out / "state-p.json",
+                                {"owner", "bot"}, fetch=fetch_p)
+        assert watcher_p.poll_once() is None  # baseline
+        assert watcher_p.poll_once() == "memo"
+        ready = vlog.requests_by_state(out, "memo_ready")
+        assert len(ready) == 1 and ready[0][0].stem == "61", ready
+        still = vlog.requests_by_state(out, "previewed")
+        assert len(still) == 1 and still[0][0].stem == "60", still
+
     # Presentation + edit: themed request, memo with an edit line.
     # The screening post carries テーマ/見どころ (never 意図), the
     # cover goes first, the screened file is the edited one, and

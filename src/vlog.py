@@ -148,8 +148,9 @@ def requests_by_state(out_dir: Path, state: str) -> list[tuple[Path, dict]]:
 class VlogWatcher:
     """Work-channel watcher for vlog requests and screening memos.
     Same baseline rule as the other watchers: only messages that
-    arrive while the house listens are acted on. At most one vlog
-    is in flight: a memo attaches to the single previewed request."""
+    arrive while the house listens are acted on. A memo attaches
+    to the single previewed request, or — when several takes are
+    waiting — to the one its title line names."""
 
     def __init__(self, token: str, work_channel_id: str, out_dir: Path,
                  state_path: Path, allowed_authors: set[str], fetch=None):
@@ -236,8 +237,24 @@ class VlogWatcher:
             memo = parse_memo(content)
             if memo:
                 previewed = requests_by_state(self.out_dir, "previewed")
+                target = None
                 if len(previewed) == 1:
-                    path, req = previewed[0]
+                    target = previewed[0]
+                elif previewed:
+                    # Several takes can wait at once when requests
+                    # are posted in parallel; the memo's first line
+                    # names its take (「上映メモ：駆け寄る」 for
+                    # 『動きの試着 その5『駆け寄る』』), so match by
+                    # that name. The exactly-one rule alone wedged
+                    # the whole screening line on 2026-11-30/12-01:
+                    # five previews waited and no memo could attach.
+                    title = memo.splitlines()[0].strip()
+                    named = [pr for pr in previewed
+                             if title and title in pr[1].get("title", "")]
+                    if len(named) == 1:
+                        target = named[0]
+                if target is not None:
+                    path, req = target
                     body, edit_text = split_memo_edit(memo)
                     req["memo"] = body
                     req["edit"] = edit_text

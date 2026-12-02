@@ -99,7 +99,12 @@ def thread_summary(llm, writer: dict, yesterday_seed: dict | None,
         + "\nPREMISE: (何の話が、どこから始まったか。1文)"
         + "\nPROGRESS: (今日どこまで進んだか。1文)"
         + "\nQUESTION: (まだ残っている問い。1文)")
-    raw = llm.generate(prompt, writer["id"])
+    try:
+        raw = llm.generate(prompt, writer["id"])
+    except Exception:
+        # A stalled model must not take the signpost down with it;
+        # the code fallbacks below assemble all three lines.
+        raw = ""
     out: dict[str, str] = {}
     for ln in raw.splitlines():
         for key, field in (("PREMISE:", "premise"), ("PROGRESS:", "progress"),
@@ -123,9 +128,46 @@ def thread_summary(llm, writer: dict, yesterday_seed: dict | None,
             "question": out["question"]}
 
 
+def _record_paragraph(evs: list[dict]) -> str:
+    """A diary section assembled from the record alone, in the
+    same lines build_diary writes: who, what topic, their words.
+    Plain, but true — the floor a degraded night stands on."""
+    lines = []
+    for e in evs:
+        line = f"{e['member']}の「{e['topic']}」の話があった。"
+        if e.get("quote"):
+            line += f"「{e['quote']}」と言っていた。"
+        lines.append(line)
+    return "".join(lines)
+
+
 def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
                 structure: dict, yesterday_seed: dict | None = None) -> tuple[dict, str]:
-    """structure comes from diary.build_diary. Returns (site-ready meta, md)."""
+    """structure comes from diary.build_diary. Returns (site-ready meta, md).
+
+    The diary must exist every night, so generation degrades in
+    steps instead of vanishing: each part (a section, the closing,
+    the title) falls back to code assembly from the day's record
+    when its call fails, and the first failure trips a breaker —
+    after one stall (2026-12-01: a single wedged call, retried
+    inside the client, killed the whole diary and its seed), the
+    rest of tonight is assembled without waiting on the model
+    again. The seed never depends on generation: it is already in
+    the structure, computed from the record."""
+    llm_down = False
+
+    def gen(prompt: str) -> str | None:
+        nonlocal llm_down
+        if llm_down:
+            return None
+        try:
+            return llm.generate(prompt, writer["id"])
+        except Exception as e:
+            print(f"diary: generation failed ({e!r}); tonight's diary "
+                  "falls back to the record", flush=True)
+            llm_down = True
+            return None
+
     by_block: dict[str, list[dict]] = {}
     for ev in events:
         by_block.setdefault(block_of(ev["minutes"]), []).append(ev)
@@ -134,8 +176,9 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
     section_paras: dict[str, str] = {}
     for sec in structure["sections"]:
         block = sec["heading"]
-        raw = llm.generate(_section_prompt(writer, block, by_block.get(block, [])), writer["id"])
-        para = raw.strip()
+        evs = by_block.get(block, [])
+        raw = gen(_section_prompt(writer, block, evs))
+        para = (raw or "").strip() or _record_paragraph(evs)
         section_paras[block] = para
         sections_md.append(f"## {block} — {sec['topic']}\n{para}")
 
@@ -153,7 +196,8 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
             + "\n材料 (今日の出来事):\n" + materials
             + "\n結論や教訓にまとめないでください。今日の場面と、誰かの言葉から書いてください。"
             + "見出しは書かず、本文だけを出してください。")
-        closing = llm.generate(closing_prompt, writer["id"]).strip()
+        closing = (gen(closing_prompt) or "").strip() or \
+            "今日のことは、今日の記録に残っている。"
     else:
         # A day with nothing recorded (the house was down): the
         # closing is a plain factual line from code, not a
@@ -171,7 +215,7 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
         + "\n材料 (今日の出来事):\n" + materials
         + "\n紹介文は、材料にある今日の出来事から書いてください。"
         + "\n次の形式だけで答えてください:\nTITLE: (題を1行)\nEXCERPT: (紹介文を2文まで)")
-    meta_raw = llm.generate(meta_prompt, writer["id"])
+    meta_raw = gen(meta_prompt) or ""
     title, excerpt = "", ""
     for ln in meta_raw.splitlines():
         if ln.startswith("TITLE:"):
@@ -183,6 +227,16 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
     if not excerpt:
         excerpt = closing[:80]
 
+    class _Guarded:
+        """thread_summary calls the client itself; route it through
+        the same breaker so a down model is not waited on again."""
+
+        def generate(self, prompt: str, speaker_id: str = "") -> str:
+            r = gen(prompt)
+            if r is None:
+                raise TimeoutError("model is down for tonight's diary")
+            return r
+
     meta = {
         "date": date.isoformat(),
         "writer": writer["id"],
@@ -193,7 +247,7 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
         "sections": structure["sections"],
         "participants": structure["participants"],
         "seed": structure["seed"],
-        "thread": thread_summary(llm, writer, yesterday_seed, events, structure),
+        "thread": thread_summary(_Guarded(), writer, yesterday_seed, events, structure),
     }
     md = f"# {date.isoformat()} の日記 — 書き手: {writer['name']}\n\n" + "\n\n".join(sections_md) + f"\n\n— {writer['name']}\n"
     return meta, md

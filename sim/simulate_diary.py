@@ -94,6 +94,50 @@ def main():
     assert clean_response(leaked) == "朝、窓を開けたら。", clean_response(leaked)
     assert clean_response("普通の文") == "普通の文"
 
+    # A stalled model must not take the night with it (2026-12-01:
+    # one wedged call, retried inside the client, killed the diary
+    # and its seed). Whatever fails, diary_prose returns a diary:
+    # finished sections keep their prose, the rest is assembled
+    # from the record, and the seed survives.
+    class FlakyLLM:
+        """Answers `fail_after` calls, then stalls like Ollama did."""
+
+        def __init__(self, fail_after: int):
+            self.fail_after = fail_after
+            self.calls = 0
+
+        def generate(self, prompt: str, speaker_id: str = "") -> str:
+            self.calls += 1
+            if self.calls > self.fail_after:
+                raise TimeoutError("timed out")
+            if "TITLE:" in prompt:
+                return "TITLE: 試しの題\nEXCERPT: 試しの紹介文。"
+            if "PREMISE:" in prompt:
+                return ("PREMISE: 朝の話から。\nPROGRESS: 進んだ。\n"
+                        "QUESTION: 残っている問い。")
+            return "モデルが書いた散文。"
+
+    structure, _ = build_diary(date, EVENTS)
+    assert structure["seed"] is not None
+
+    partial = FlakyLLM(fail_after=1)
+    meta_p, md_p = diary_prose(partial, writer, date, EVENTS, structure)
+    assert "モデルが書いた散文。" in md_p, md_p          # first section kept
+    assert "の話があった。" in md_p, md_p               # later sections: record
+    assert "少しずつ状態を書き直す作業は、毎日の水やりみたいだね" in md_p, md_p
+    assert meta_p["seed"] == structure["seed"], meta_p  # the seed survives
+    assert partial.calls == 2, partial.calls            # breaker: no re-stalling
+
+    dead = FlakyLLM(fail_after=0)
+    meta_d, md_d = diary_prose(dead, writer, date, EVENTS, structure)
+    assert "モデルが書いた散文。" not in md_d, md_d
+    assert "の話があった。" in md_d, md_d
+    assert "今日のことは、今日の記録に残っている。" in md_d, md_d
+    assert meta_d["title"] == "ある一日", meta_d        # code-assembled title
+    assert meta_d["seed"] == structure["seed"], meta_d
+    assert meta_d["thread"]["premise"], meta_d          # signpost from fallbacks
+    assert dead.calls == 1, dead.calls
+
     nxt = datetime.date(2026, 11, 23)
     member = duty_member(nxt, "morning")
     text = compose(member, "morning", "晴れ、最高14度", seed)

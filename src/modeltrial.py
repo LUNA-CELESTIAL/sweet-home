@@ -223,7 +223,6 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
     or a bare {test, model, status, error} when it never ran.
     Every model loaded is unloaded, whatever happens."""
     trial_model = req["model"]
-    vl_model = f"{trial_model}-vl"
     started = clock()
     tests: list[dict] = []
     abort: str | None = None
@@ -244,12 +243,36 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
             r["jp_ratio"] = _jp_ratio(r["text"])
         return r
 
-    # Phase 1: the candidate itself — long Japanese, then its half
-    # of the comparison. A model that cannot do this is the whole
-    # answer; the battery stops here.
+    # Phase 1: the candidate itself — the model named in the
+    # request runs every test (Ruru, 2026-12-04: no derived
+    # variants; if he wants the VL build tried, the request names
+    # the VL build). Long Japanese, the image test, then its half
+    # of the comparison, all on the one model. A model that
+    # cannot do the text tests is the whole answer — the battery
+    # stops there. An image test the model cannot take (or an
+    # image that cannot be fetched) is a recorded gap, not a
+    # stop: the text results stand.
     try:
         try:
             tests.append(run_one("long", trial_model, LONG_PROMPT))
+            check_point()
+            images = None
+            fetch_error = None
+            try:
+                raw = fetch_image(req.get("image") or DEFAULT_IMAGE)
+                images = [base64.b64encode(raw).decode("ascii")]
+            except Exception as e:
+                fetch_error = f"画像を取得できなかった: {e}"
+            if fetch_error is not None:
+                tests.append({"test": "image", "model": trial_model,
+                              "status": "failed", "error": fetch_error})
+            else:
+                try:
+                    tests.append(run_one("image", trial_model,
+                                         IMAGE_PROMPT, images=images))
+                except TrialError as e:
+                    tests.append({"test": "image", "model": trial_model,
+                                  "status": "failed", "error": str(e)})
             check_point()
             tests.append(run_one("compare", trial_model, COMPARE_PROMPT))
         finally:
@@ -262,31 +285,7 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
     except Abort as e:
         abort = str(e)
 
-    # Phase 2: the VL twin reads one anchor image. A missing VL
-    # model is a recorded gap, not a stop — the text results stand.
-    if abort is None:
-        try:
-            try:
-                raw = fetch_image(req.get("image") or DEFAULT_IMAGE)
-                images = [base64.b64encode(raw).decode("ascii")]
-                tests.append(run_one("image", vl_model, IMAGE_PROMPT,
-                                     images=images))
-            except TrialError as e:
-                tests.append({"test": "image", "model": vl_model,
-                              "status": "failed", "error": str(e)})
-            finally:
-                client.unload(vl_model)
-            check_point()
-        except TrialTimeout as e:
-            abort = f"VLモデルが詰まった: {e}"
-        except Abort as e:
-            abort = str(e)
-        except Exception as e:
-            tests.append({"test": "image", "model": vl_model,
-                          "status": "failed",
-                          "error": f"画像を取得できなかった: {e}"})
-
-    # Phase 3: the production model's half of the comparison,
+    # Phase 2: the production model's half of the comparison,
     # measured the same way, then released as usual.
     if abort is None:
         try:

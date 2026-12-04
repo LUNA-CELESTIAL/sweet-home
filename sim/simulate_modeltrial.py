@@ -5,11 +5,12 @@ Checks:
   non-trial text ignored)
 - the starting gates: queue busy / queue unverifiable / hot /
   not enough headroom before the next day job all say no
-- the battery's shape with a fake Ollama transport: the trial
-  model runs long + compare, unloads; the VL twin runs the image
-  test, unloads; the production model runs compare, unloads —
-  one model at a time, in that order
-- a missing VL model is a recorded gap, not a stop
+- the battery's shape with a fake Ollama transport: the named
+  trial model runs long + image + compare and unloads; the
+  production model runs compare and unloads — one model at a
+  time, in that order (no derived -vl variant: the request names
+  the exact build to try)
+- an image test the model refuses is a recorded gap, not a stop
 - a stall (timeout) aborts the battery, the loaded model is
   still unloaded, and later phases never run
 - the report and summary carry the measurements
@@ -108,11 +109,11 @@ client, calls = make_client(lambda m, img: ok_response())
 result = run_battery(REQ, client=client, production_model="house-27b",
                      fetch_image=lambda name: b"\x89PNG")
 check("battery: no abort on the happy path", result["abort"] is None)
-check("battery: order is trial, trial, vl, production",
-      generated_models(calls) == ["trial-x", "trial-x", "trial-x-vl",
+check("battery: order is trial x3, then production",
+      generated_models(calls) == ["trial-x", "trial-x", "trial-x",
                                   "house-27b"])
 check("battery: every model unloaded, in order",
-      unloaded_models(calls) == ["trial-x", "trial-x-vl", "house-27b"])
+      unloaded_models(calls) == ["trial-x", "house-27b"])
 check("battery: the image test carried the image",
       any("images" in c for c in calls))
 tests = {t["test"] + "/" + t["model"]: t for t in result["tests"]}
@@ -125,19 +126,19 @@ report = modeltrial.build_report(REQ, result, "house-27b")
 check("report: carries answers and measurements",
       CANNED in report and "50.0 tok/s" in report)
 
-# VL model missing -> recorded gap, battery completes
-def no_vl(model, img):
-    if model.endswith("-vl"):
-        return TrialError("HTTP 404: model not found")
+# The model refuses images -> recorded gap, battery completes
+def no_images(model, img):
+    if img:
+        return TrialError("HTTP 400: this model cannot take images")
     return ok_response()
 
-client, calls = make_client(no_vl)
+client, calls = make_client(no_images)
 result = run_battery(REQ, client=client, production_model="house-27b",
                      fetch_image=lambda name: b"\x89PNG")
 img_t = [t for t in result["tests"] if t["test"] == "image"][0]
-check("battery: missing VL is a recorded gap",
+check("battery: a refused image test is a recorded gap",
       result["abort"] is None and img_t["status"] == "failed")
-check("battery: production compare still ran after the VL gap",
+check("battery: production compare still ran after the image gap",
       generated_models(calls)[-1] == "house-27b")
 
 # A stall aborts: unload still happens, later phases never run

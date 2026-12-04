@@ -335,7 +335,18 @@ def main():
                     note("blocked-hot", "free time: too hot — holding off")
                     return False
                 from experiment import run_pending
-                if run_pending(ROOT / "out", video, poster):
+                trial_ctx = {
+                    "ollama_base": cfg.get("OLLAMA_BASE_URL",
+                                           "http://localhost:11434"),
+                    "production_model": cfg.get("OLLAMA_MODEL", ""),
+                    "comfy_base": cfg.get("COMFYUI_BASE_URL",
+                                          "http://localhost:8188"),
+                    "temp_c": temp_c,
+                    "temp_limit": float(cfg.get("GPU_TEMP_LIMIT_C", "85")),
+                    "now_minutes": now_minutes,
+                }
+                if run_pending(ROOT / "out", video, poster,
+                               trial_ctx=trial_ctx):
                     idle_state["last"] = "ran"
                     return True
                 import vlog as _vlog

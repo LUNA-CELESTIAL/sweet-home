@@ -47,6 +47,16 @@ A fourth kind is not an experiment at all: a 週間テーマ：
 request files a week of prepared living-room topics (see
 topics.py). It runs no generation — the entries are stored and
 the watcher acknowledges them in the channel.
+
+A fifth kind trials a candidate local LLM (see modeltrial.py):
+
+    モデル試運転：<what to check>
+    モデル：<ollama tag>
+    画像：<file name in ComfyUI input>   (optional)
+
+The battery is fixed in modeltrial.py; the result — texts and
+measurements — is posted back the same way, with the full report
+attached as a file.
 """
 
 import json
@@ -56,6 +66,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from modeltrial import parse_modeltrial_request
 from topics import append_topics, parse_topics_request
 
 DEFAULT_IMAGE = "deformer_luna.png"
@@ -262,7 +273,8 @@ class ExperimentWatcher:
                 continue
             req = parse_request(msg.get("content", "")) or \
                 parse_pixel_request(msg.get("content", "")) or \
-                parse_costume_request(msg.get("content", ""))
+                parse_costume_request(msg.get("content", "")) or \
+                parse_modeltrial_request(msg.get("content", ""))
             if req is None:
                 continue
             req["id"] = msg["id"]
@@ -270,7 +282,10 @@ class ExperimentWatcher:
             req_dir.mkdir(parents=True, exist_ok=True)
             (req_dir / f"{msg['id']}.json").write_text(
                 json.dumps(req, ensure_ascii=False, indent=1), encoding="utf-8")
-            if req.get("kind") == "pixel":
+            if req.get("kind") == "modeltrial":
+                print(f"experiment: model trial request received "
+                      f"'{req['note']}' (model={req['model']})", flush=True)
+            elif req.get("kind") == "pixel":
                 print(f"experiment: pixel request received '{req['note']}' "
                       f"(member={req['member']}, "
                       f"denoise={req.get('denoise', 'default')})", flush=True)
@@ -329,40 +344,114 @@ def extract_last_frame(video_path: Path) -> Path | None:
         return None
 
 
-def run_pending(out_dir: Path, video, poster) -> bool:
+def run_pending(out_dir: Path, video, poster, trial_ctx=None) -> bool:
     """Run the oldest pending experiment, if any. Returns True when
     one ran (time was consumed). Failure is reported to the work
-    channel and the request is still closed — no silent retries."""
+    channel and the request is still closed — no silent retries.
+    A model trial whose starting gates are shut is the one
+    exception: it stays pending (the gates, not the request, are
+    what is not ready) and the next request gets its turn."""
     pending = pending_requests(out_dir)
     if not pending or video is None:
         return False
-    req_path = pending[0]
-    req = json.loads(req_path.read_text(encoding="utf-8"))
-    if req.get("kind") == "pixel":
-        return _run_pixel(req_path, req, out_dir, video, poster)
-    if req.get("kind") == "costume":
-        return _run_costume(req_path, req, out_dir, video, poster)
-    print(f"experiment: starting '{req['note']}'", flush=True)
-    out_video = out_dir / "experiments" / f"{req_path.stem}.mp4"
-    try:
-        video.generate_raw(req["prompt"], abs(hash(req_path.stem)) % 100_000,
-                           out_video, req["image"], req["duration"])
-        sheet = extract_frame_sheet(out_video)
-        poster.post(
-            "work", "実験",
-            f"実験の結果だよ。\n確認したいこと: {req['note']}\n"
-            f"使ったプロンプト:\n{req['prompt']}",
-            file_path=out_video)
-        if sheet is not None:
-            poster.post("work", "実験", "フレーム切り出し（1fps、左から1秒ごと）",
-                        file_path=sheet)
-        else:
-            poster.post("work", "実験", "フレーム切り出しはできなかった。動画の方を見てね。")
-        print(f"experiment: done '{req['note']}'", flush=True)
-    except Exception as e:
-        print(f"experiment: FAILED '{req['note']}': {e}", flush=True)
+    for req_path in pending:
+        req = json.loads(req_path.read_text(encoding="utf-8"))
+        if req.get("kind") == "modeltrial":
+            if _run_modeltrial(req_path, req, out_dir, poster, trial_ctx):
+                return True
+            continue
+        if req.get("kind") == "pixel":
+            return _run_pixel(req_path, req, out_dir, video, poster)
+        if req.get("kind") == "costume":
+            return _run_costume(req_path, req, out_dir, video, poster)
+        print(f"experiment: starting '{req['note']}'", flush=True)
+        out_video = out_dir / "experiments" / f"{req_path.stem}.mp4"
+        try:
+            video.generate_raw(req["prompt"], abs(hash(req_path.stem)) % 100_000,
+                               out_video, req["image"], req["duration"])
+            sheet = extract_frame_sheet(out_video)
+            poster.post(
+                "work", "実験",
+                f"実験の結果だよ。\n確認したいこと: {req['note']}\n"
+                f"使ったプロンプト:\n{req['prompt']}",
+                file_path=out_video)
+            if sheet is not None:
+                poster.post("work", "実験", "フレーム切り出し（1fps、左から1秒ごと）",
+                            file_path=sheet)
+            else:
+                poster.post("work", "実験", "フレーム切り出しはできなかった。動画の方を見てね。")
+            print(f"experiment: done '{req['note']}'", flush=True)
+        except Exception as e:
+            print(f"experiment: FAILED '{req['note']}': {e}", flush=True)
+            poster.post("work", "実験",
+                        f"実験が失敗したよ: {e}\n使おうとしたプロンプト:\n{req['prompt']}")
+        (req_path.parent / f"{req_path.stem}.done").touch()
+        return True
+    return False
+
+
+def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,
+                    poster, trial_ctx) -> bool:
+    """One model trial (see modeltrial.py). False means only
+    "deferred — the starting gates are shut"; every other outcome
+    reports to the work channel and closes the request."""
+    import modeltrial
+    if not trial_ctx or not trial_ctx.get("production_model"):
         poster.post("work", "実験",
-                    f"実験が失敗したよ: {e}\n使おうとしたプロンプト:\n{req['prompt']}")
+                    "モデル試運転が失敗したよ: お家のモデル設定が読めなかった")
+        (req_path.parent / f"{req_path.stem}.done").touch()
+        return True
+    production = trial_ctx["production_model"]
+    if req["model"] == production:
+        poster.post("work", "実験",
+                    f"モデル試運転は受け付けなかったよ: {req['model']} は"
+                    "現行モデルだよ。候補のモデルを指定してね。")
+        (req_path.parent / f"{req_path.stem}.done").touch()
+        return True
+    queue_busy = modeltrial.comfy_queue_busy(trial_ctx["comfy_base"])
+    temp = None
+    if trial_ctx.get("temp_c"):
+        try:
+            temp = trial_ctx["temp_c"]()
+        except Exception:
+            temp = None
+    ok, why = modeltrial.can_start(
+        trial_ctx["now_minutes"](), queue_busy, temp,
+        trial_ctx.get("temp_limit", 85.0))
+    if not ok:
+        print(f"modeltrial: deferred '{req['model']}' ({why})", flush=True)
+        return False
+    print(f"modeltrial: starting '{req['model']}'", flush=True)
+    try:
+        client = modeltrial.TrialClient(trial_ctx["ollama_base"])
+        result = modeltrial.run_battery(
+            req, client=client, production_model=production,
+            fetch_image=lambda name: modeltrial.fetch_comfy_image(
+                trial_ctx["comfy_base"], name),
+            temp_c=trial_ctx.get("temp_c"),
+            temp_limit=trial_ctx.get("temp_limit", 85.0))
+        report = modeltrial.build_report(req, result, production)
+        report_path = out_dir / "experiments" / f"{req_path.stem}-modeltrial.md"
+        report_path.write_text(report, encoding="utf-8")
+        summary = "\n".join(
+            [f"モデル試運転の結果だよ: {req['model']}",
+             f"確認したいこと: {req.get('note', '')}"]
+            + [modeltrial.summary_line(t) for t in result["tests"]]
+            + ([f"打ち切り: {result['abort']}"] if result["abort"] else []))
+        poster.post("work", "実験", summary)
+        long_test = next((t for t in result["tests"]
+                          if t["test"] == "long" and t["status"] == "ok"),
+                         None)
+        if long_test:
+            poster.post("work", "実験",
+                        f"長文テストの全文だよ（{req['model']}）:\n"
+                        f"{long_test['text']}")
+        poster.post("work", "実験", "全文レポートを付けたよ。",
+                    file_path=report_path)
+        print(f"modeltrial: done '{req['model']}'", flush=True)
+    except Exception as e:
+        print(f"modeltrial: FAILED '{req['model']}': {e}", flush=True)
+        poster.post("work", "実験", f"モデル試運転が失敗したよ: {e}")
     (req_path.parent / f"{req_path.stem}.done").touch()
     return True
 

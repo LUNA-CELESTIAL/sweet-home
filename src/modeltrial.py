@@ -1,0 +1,344 @@
+"""Model trial runs: a candidate local model, tried safely.
+
+Why this exists (Ruru, 2026-12-04): trying a new model by hand
+(`ollama run`) leaves it resident in VRAM with nothing mediating
+between it, the duty jobs and ComfyUI — on this machine that can
+take the PC down. So a trial rides the experiment lane instead:
+it runs only in the house's free time, under the same courtesies
+as every render (PAUSE, thermal guard, queue-wait), loads each
+model once, runs its tests serially, and ALWAYS unloads
+(keep_alive: 0) — the model never squats.
+
+A trial never touches the production model setting; the current
+model only appears as the comparison partner, loaded and released
+the same way. Results (text + measurements) are posted to the
+work channel and saved as a report file; judging the candidate is
+Luna's work, not the house's.
+
+Request shape (work channel, see experiment.py):
+
+    モデル試運転：<what to check>
+    モデル：<ollama tag>
+    画像：<file name in ComfyUI input>   (optional)
+
+The battery is fixed in this module — the request names only the
+model. A stall aborts the battery: partial results and the reason
+are reported, and every model loaded so far is unloaded first.
+Not crashing the PC outranks completing the battery.
+"""
+
+import base64
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+LONG_PROMPT = (
+    "雨の日の図書館について、600字程度の日本語で描写してください。"
+    "情景と、そこにいる人物の気持ちが伝わるように書いてください。")
+COMPARE_PROMPT = (
+    "次の2つに答えてください。"
+    "1)『走る』という言葉を使わずに、駅まで急ぐ様子を3文で書いてください。"
+    "2) 昨日の夜8時から今日の朝7時まで、何時間ありますか。")
+IMAGE_PROMPT = (
+    "この画像に写っている人物の見た目を、日本語で詳しく説明してください。"
+    "髪、服装、持ち物、表情、背景も含めてください。")
+
+DEFAULT_IMAGE = "fullbody_luna.png"
+CALL_TIMEOUT_SECONDS = 240
+BATTERY_LIMIT_SECONDS = 15 * 60
+HEADROOM_MINUTES = 20
+# The day's fixed job times (executor.day_jobs): a trial must be
+# able to finish well before the next one starts.
+JOB_MINUTES = (9 * 60 + 30, 10 * 60 + 30, 12 * 60 + 30,
+               14 * 60 + 30, 20 * 60, 21 * 60 + 30)
+
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9._-]+)?$")
+
+
+class TrialError(Exception):
+    """A model-side failure (missing model, HTTP error): the test
+    is recorded as failed; whether the battery continues is the
+    caller's decision per phase."""
+
+
+class TrialTimeout(Exception):
+    """A call that stalled past its timeout: the battery aborts —
+    a wedged model is exactly what must not be prodded further."""
+
+
+class Abort(Exception):
+    """The battery stops here; partial results stand."""
+
+
+def valid_model_name(name: str) -> bool:
+    return bool(name) and bool(_MODEL_RE.match(name.strip()))
+
+
+def parse_modeltrial_request(content: str) -> dict | None:
+    text = (content or "").strip()
+    if not text.startswith("モデル試運転"):
+        return None
+    lines = text.splitlines()
+    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    model = ""
+    image = DEFAULT_IMAGE
+    for ln in lines[1:]:
+        s = ln.strip()
+        if s.startswith("モデル"):
+            model = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            continue
+        if s.startswith("画像"):
+            image = s.split("：", 1)[-1].split(":", 1)[-1].strip() or image
+            continue
+    if not valid_model_name(model):
+        return None
+    return {"kind": "modeltrial", "note": note, "model": model.strip(),
+            "image": image}
+
+
+def minutes_until_next_job(now_minutes: float) -> float:
+    for t in JOB_MINUTES:
+        if now_minutes < t:
+            return t - now_minutes
+    return JOB_MINUTES[0] + 24 * 60 - now_minutes
+
+
+def can_start(now_minutes: float, queue_busy: bool | None,
+              temp_c: float | None, temp_limit: float) -> tuple[bool, str]:
+    """The starting gates. queue_busy/temp_c of None mean the
+    check itself failed — unverifiable is a no: the trial waits
+    for a gap where the house can actually see the machine."""
+    if queue_busy is None:
+        return False, "ComfyUIのキューを確認できなかった"
+    if queue_busy:
+        return False, "ComfyUIのキューが空いていない"
+    if temp_c is not None and temp_c >= temp_limit:
+        return False, "GPUが熱い"
+    if minutes_until_next_job(now_minutes) < HEADROOM_MINUTES:
+        return False, "次の定時ジョブまで余裕がない"
+    return True, ""
+
+
+def _post_json(url: str, body: dict, timeout: float) -> dict:
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = json.loads(e.read()).get("error", "")
+        except Exception:
+            pass
+        raise TrialError(f"HTTP {e.code}: {detail or e.reason}") from e
+    except (TimeoutError, urllib.error.URLError, OSError) as e:
+        raise TrialTimeout(f"{type(e).__name__}: {e}") from e
+
+
+def _get_json(url: str, timeout: float = 15) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "sweet-home/0.1"})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return json.loads(res.read())
+
+
+def _get_bytes(url: str, timeout: float = 30) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "sweet-home/0.1"})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return res.read()
+
+
+def comfy_queue_busy(comfy_base: str, get_json=None) -> bool | None:
+    """True when ComfyUI has anything running or pending; None
+    when the queue could not be read at all."""
+    try:
+        data = (get_json or _get_json)(f"{comfy_base.rstrip('/')}/queue")
+        return bool(data.get("queue_running") or data.get("queue_pending"))
+    except Exception:
+        return None
+
+
+def fetch_comfy_image(comfy_base: str, name: str, get_bytes=None) -> bytes:
+    q = urllib.parse.urlencode({"filename": name, "type": "input"})
+    return (get_bytes or _get_bytes)(f"{comfy_base.rstrip('/')}/view?{q}")
+
+
+class TrialClient:
+    """Raw Ollama calls for one trial: full stats, no retry, and
+    an unload that never raises."""
+
+    def __init__(self, base_url: str, post_json=None):
+        self.base_url = base_url.rstrip("/")
+        self.post_json = post_json or _post_json
+
+    def generate(self, model: str, prompt: str,
+                 images: list[str] | None = None,
+                 timeout: float = CALL_TIMEOUT_SECONDS) -> dict:
+        body = {"model": model, "prompt": prompt, "stream": False}
+        if images:
+            body["images"] = images
+        t0 = time.monotonic()
+        data = self.post_json(f"{self.base_url}/api/generate", body, timeout)
+        seconds = time.monotonic() - t0
+        text = (data.get("response") or "").strip()
+        eval_count = data.get("eval_count") or 0
+        eval_seconds = (data.get("eval_duration") or 0) / 1e9
+        return {
+            "model": model, "prompt": prompt, "text": text,
+            "seconds": round(seconds, 1), "chars": len(text),
+            "eval_count": eval_count,
+            "tok_per_sec": round(eval_count / eval_seconds, 1)
+            if eval_count and eval_seconds else None,
+            "prompt_eval_count": data.get("prompt_eval_count") or 0,
+        }
+
+    def unload(self, model: str) -> None:
+        try:
+            self.post_json(f"{self.base_url}/api/generate",
+                           {"model": model, "keep_alive": 0}, 10)
+        except Exception:
+            pass
+
+
+def _jp_ratio(text: str) -> float:
+    chars = [c for c in text if not c.isspace()]
+    if not chars:
+        return 0.0
+    jp = sum(1 for c in chars
+             if "ぁ" <= c <= "ん" or "ァ" <= c <= "ヶ"
+             or "一" <= c <= "鿿")
+    return round(jp / len(chars), 3)
+
+
+def run_battery(req: dict, *, client: TrialClient, production_model: str,
+                fetch_image, temp_c=None, temp_limit: float = 85.0,
+                clock=time.monotonic) -> dict:
+    """Run the fixed battery. Returns {tests: [...], abort: str|None};
+    each test is a generate() result plus {test, status, error?},
+    or a bare {test, model, status, error} when it never ran.
+    Every model loaded is unloaded, whatever happens."""
+    trial_model = req["model"]
+    vl_model = f"{trial_model}-vl"
+    started = clock()
+    tests: list[dict] = []
+    abort: str | None = None
+
+    def check_point():
+        if clock() - started > BATTERY_LIMIT_SECONDS:
+            raise Abort(f"全体の上限（{BATTERY_LIMIT_SECONDS // 60}分）に達した")
+        if temp_c is not None and temp_c() >= temp_limit:
+            raise Abort("GPU温度が上限に達した")
+
+    def run_one(test: str, model: str, prompt: str,
+                images: list[str] | None = None) -> dict:
+        r = client.generate(model, prompt, images=images)
+        r["test"] = test
+        r["status"] = "ok"
+        if test == "long":
+            r["replacement_chars"] = r["text"].count("�")
+            r["jp_ratio"] = _jp_ratio(r["text"])
+        return r
+
+    # Phase 1: the candidate itself — long Japanese, then its half
+    # of the comparison. A model that cannot do this is the whole
+    # answer; the battery stops here.
+    try:
+        try:
+            tests.append(run_one("long", trial_model, LONG_PROMPT))
+            check_point()
+            tests.append(run_one("compare", trial_model, COMPARE_PROMPT))
+        finally:
+            client.unload(trial_model)
+        check_point()
+    except TrialTimeout as e:
+        abort = f"試運転モデルが詰まった: {e}"
+    except TrialError as e:
+        abort = f"試運転モデルを実行できなかった: {e}"
+    except Abort as e:
+        abort = str(e)
+
+    # Phase 2: the VL twin reads one anchor image. A missing VL
+    # model is a recorded gap, not a stop — the text results stand.
+    if abort is None:
+        try:
+            try:
+                raw = fetch_image(req.get("image") or DEFAULT_IMAGE)
+                images = [base64.b64encode(raw).decode("ascii")]
+                tests.append(run_one("image", vl_model, IMAGE_PROMPT,
+                                     images=images))
+            except TrialError as e:
+                tests.append({"test": "image", "model": vl_model,
+                              "status": "failed", "error": str(e)})
+            finally:
+                client.unload(vl_model)
+            check_point()
+        except TrialTimeout as e:
+            abort = f"VLモデルが詰まった: {e}"
+        except Abort as e:
+            abort = str(e)
+        except Exception as e:
+            tests.append({"test": "image", "model": vl_model,
+                          "status": "failed",
+                          "error": f"画像を取得できなかった: {e}"})
+
+    # Phase 3: the production model's half of the comparison,
+    # measured the same way, then released as usual.
+    if abort is None:
+        try:
+            try:
+                tests.append(run_one("compare", production_model,
+                                     COMPARE_PROMPT))
+            except TrialError as e:
+                tests.append({"test": "compare", "model": production_model,
+                              "status": "failed", "error": str(e)})
+            finally:
+                client.unload(production_model)
+        except TrialTimeout as e:
+            abort = f"現行モデルが詰まった: {e}"
+
+    return {"tests": tests, "abort": abort}
+
+
+_TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
+                "image": "(b) 画像理解"}
+
+
+def build_report(req: dict, result: dict, production_model: str) -> str:
+    lines = [f"# モデル試運転レポート: {req['model']}",
+             f"確認したいこと: {req.get('note', '')}",
+             f"現行モデル: {production_model}", ""]
+    if result["abort"]:
+        lines += [f"**打ち切り**: {result['abort']}", ""]
+    for t in result["tests"]:
+        lines.append(f"## {_TEST_TITLES.get(t['test'], t['test'])} — {t['model']}")
+        if t["status"] != "ok":
+            lines += [f"実施できず: {t.get('error', '')}", ""]
+            continue
+        lines.append(
+            f"所要 {t['seconds']}s / 生成 {t['eval_count']}tok"
+            + (f" / {t['tok_per_sec']} tok/s" if t.get("tok_per_sec") else "")
+            + f" / {t['chars']}字")
+        if t["test"] == "long":
+            lines.append(f"置換文字 �: {t.get('replacement_chars')} / "
+                         f"日本語比率: {t.get('jp_ratio')}")
+        lines += ["", t["text"], ""]
+    return "\n".join(lines)
+
+
+def summary_line(t: dict) -> str:
+    title = _TEST_TITLES.get(t["test"], t["test"])
+    if t["status"] != "ok":
+        return f"{title}（{t['model']}）: 実施できず — {t.get('error', '')}"
+    s = (f"{title}（{t['model']}）: {t['seconds']}s"
+         f" / {t['eval_count']}tok")
+    if t.get("tok_per_sec"):
+        s += f" / {t['tok_per_sec']} tok/s"
+    s += f" / {t['chars']}字"
+    if t["test"] == "long":
+        s += f" / � {t.get('replacement_chars')} / 日本語比率 {t.get('jp_ratio')}"
+    return s

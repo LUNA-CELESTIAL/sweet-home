@@ -439,15 +439,33 @@ def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,
             + [modeltrial.summary_line(t) for t in result["tests"]]
             + ([f"打ち切り: {result['abort']}"] if result["abort"] else []))
         poster.post("work", "実験", summary)
+        # The report goes up before the long text: the file is the
+        # complete record, and a later post failing must not be
+        # able to strand it (2026-12-04: the first live trial's
+        # 3,269-character long text hit Discord's 2,000-character
+        # limit, the post 400'd, and the report never went up).
+        poster.post("work", "実験", "全文レポートを付けたよ。",
+                    file_path=report_path)
         long_test = next((t for t in result["tests"]
                           if t["test"] == "long" and t["status"] == "ok"),
                          None)
         if long_test:
-            poster.post("work", "実験",
-                        f"長文テストの全文だよ（{req['model']}）:\n"
-                        f"{long_test['text']}")
-        poster.post("work", "実験", "全文レポートを付けたよ。",
-                    file_path=report_path)
+            text = long_test["text"]
+            chunks = [text[i:i + 1800]
+                      for i in range(0, len(text), 1800)] or [""]
+            for n, chunk in enumerate(chunks):
+                head = (f"長文テストの全文だよ（{req['model']}）"
+                        + (f"（{n + 1}/{len(chunks)}）"
+                           if len(chunks) > 1 else "") + ":\n")
+                try:
+                    poster.post("work", "実験", head + chunk)
+                except Exception as e:
+                    print(f"modeltrial: long-text post failed: {e}",
+                          flush=True)
+                    poster.post("work", "実験",
+                                "長文の全文投稿が途中で失敗したよ。"
+                                "レポートファイルの方を見てね。")
+                    break
         print(f"modeltrial: done '{req['model']}'", flush=True)
     except Exception as e:
         print(f"modeltrial: FAILED '{req['model']}': {e}", flush=True)

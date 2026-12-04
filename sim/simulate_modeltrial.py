@@ -211,6 +211,54 @@ with tempfile.TemporaryDirectory() as td:
           ran and (path.parent / "201.done").exists()
           and any("現行モデル" in p for p in poster.posts))
 
+
+class DiscordRulePoster:
+    """Refuses any post over Discord's 2,000-character limit, the
+    way the real channel did on the first live trial."""
+
+    def __init__(self):
+        self.posts = []
+
+    def post(self, channel, name, text, file_path=None):
+        if text and len(text) > 2000:
+            raise RuntimeError("HTTP Error 400: Bad Request")
+        self.posts.append((text, file_path))
+
+
+with tempfile.TemporaryDirectory() as td:
+    out_dir = Path(td)
+    path = write_req(out_dir, "301", "モデル試運転：x\nモデル：trial-x")
+
+    def long_post_json(url, body, timeout):
+        if body.get("keep_alive") == 0:
+            return {}
+        return {"response": "あ" * 2500, "eval_count": 100,
+                "eval_duration": 2_000_000_000, "prompt_eval_count": 20}
+
+    orig_client = modeltrial.TrialClient
+    orig_queue = modeltrial.comfy_queue_busy
+    orig_fetch = modeltrial.fetch_comfy_image
+    modeltrial.TrialClient = \
+        lambda base: TrialClient(base, post_json=long_post_json)
+    modeltrial.comfy_queue_busy = lambda base: False
+    modeltrial.fetch_comfy_image = lambda base, name: b"\x89PNG"
+    try:
+        poster = DiscordRulePoster()
+        ran = experiment.run_pending(out_dir, FakeVideo(), poster,
+                                     trial_ctx=CTX)
+    finally:
+        modeltrial.TrialClient = orig_client
+        modeltrial.comfy_queue_busy = orig_queue
+        modeltrial.fetch_comfy_image = orig_fetch
+    texts = [t for t, _ in poster.posts]
+    check("pending: an over-limit long text still completes the trial",
+          ran and (path.parent / "301.done").exists())
+    check("pending: the report attachment went up",
+          any(f is not None and str(f).endswith("-modeltrial.md")
+              for _, f in poster.posts))
+    check("pending: the long text arrived in chunks under the limit",
+          sum(1 for t in texts if "長文テストの全文" in t) == 2)
+
 print()
 if fails:
     print(f"{len(fails)} FAILURES")

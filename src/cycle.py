@@ -8,6 +8,10 @@ State lives in out/ as plain JSON, written by the day itself:
   relates to what the house is talking about now.
 - shares-<date>.json: things shared in the house today (a video, a
   link) that can become the living room's topic.
+- open-threads.json: the ledger of topics a diary left unfinished
+  beyond the one seed.json carries (update_ledger) — the day's last
+  cluster may return to the oldest one instead of an archive match.
+  Entries expire after 14 days; deleting the file disables it.
 
 Seed priority for a day's living room:
   1. a fresh share from this morning (after the morning duty)
@@ -20,6 +24,7 @@ The morning duty always speaks from yesterday's seed; shares come
 after it by design (the greeting goes out, then the house reacts).
 """
 
+import datetime
 import json
 import re
 from pathlib import Path
@@ -50,6 +55,99 @@ def save_seed(out_dir: Path, seed: dict | None) -> None:
         # The diary left nothing open: do not let a stale seed
         # repeat forever. Tomorrow falls back to the archive.
         path.unlink()
+
+
+LEDGER_FILE = "open-threads.json"
+LEDGER_CAP = 5
+LEDGER_DAYS = 14
+
+
+def _same_topic(a: str, b: str) -> bool:
+    """Same conversation, allowing wording variants — the diary's
+    rule (diary._same_topic): equal, or a shared >=3-char run."""
+    return bool(a) and bool(b) and (a == b or _shared_run(a, b) >= 3)
+
+
+def load_ledger(out_dir: Path, today: datetime.date | None = None) -> list[dict]:
+    """The open-threads ledger: topics a diary left unfinished,
+    kept as seed fragments with the date they opened. An entry that
+    has been open for LEDGER_DAYS days quietly expires. A missing
+    or unreadable file is an empty ledger — deleting the file is
+    the off switch for the whole mechanism."""
+    data = _read(out_dir / LEDGER_FILE)
+    if not isinstance(data, list):
+        return []
+    entries = []
+    for e in data:
+        if not isinstance(e, dict) or not e.get("topic"):
+            continue
+        if today is not None:
+            try:
+                opened = datetime.date.fromisoformat(e.get("opened", ""))
+            except ValueError:
+                continue
+            if (today - opened).days >= LEDGER_DAYS:
+                continue
+        entries.append(e)
+    return entries
+
+
+def update_ledger(out_dir: Path, date: datetime.date,
+                  open_threads: list[dict], handed_topics: set[str],
+                  seed_topic: str | None = None) -> list[dict]:
+    """Nightly ledger upkeep, riding on the diary (no extra
+    generation): threads handed to today are spent and removed —
+    the diary's consumed rule, applied to the ledger — tonight's
+    newly opened threads join, and past the cap the oldest fall
+    off. The thread that became seed.json is not duplicated here;
+    it has its own channel to tomorrow."""
+    entries = load_ledger(out_dir, today=date)
+    if handed_topics:
+        entries = [e for e in entries
+                   if not any(_same_topic(e["topic"], h)
+                              for h in handed_topics)]
+    for frag in open_threads:
+        if seed_topic and _same_topic(frag["topic"], seed_topic):
+            continue
+        for e in entries:
+            if _same_topic(e["topic"], frag["topic"]):
+                # The same thread opened again: the newest words
+                # win, but the opening date (and so the expiry)
+                # stays — a thread's life is measured from when
+                # it first opened.
+                e["sourceMember"] = frag["sourceMember"]
+                e["quote"] = frag.get("quote", "")
+                e["note"] = frag.get("note", "")
+                break
+        else:
+            entries.append({
+                "topic": frag["topic"],
+                "sourceMember": frag["sourceMember"],
+                "quote": frag.get("quote", ""),
+                "note": frag.get("note", ""),
+                "opened": date.isoformat(),
+            })
+    while len(entries) > LEDGER_CAP:
+        oldest = min(range(len(entries)),
+                     key=lambda i: entries[i].get("opened", ""))
+        entries.pop(oldest)
+    _write(out_dir / LEDGER_FILE, entries)
+    return entries
+
+
+def ledger_seed(out_dir: Path, today: datetime.date,
+                current_topic: str) -> dict | None:
+    """The oldest open thread that is not today's own topic, as a
+    seed fragment — the return-visit candidate for the day's last
+    living cluster. Preferred over an archive string match: the
+    thread is genuinely unfinished and carries the speaker's own
+    words, not a topic that merely shares some characters."""
+    for e in load_ledger(out_dir, today=today):
+        if _same_topic(e["topic"], current_topic):
+            continue
+        return {"topic": e["topic"], "sourceMember": e["sourceMember"],
+                "quote": e.get("quote", ""), "note": e.get("note", "")}
+    return None
 
 
 def load_archive(out_dir: Path) -> list[dict]:

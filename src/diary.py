@@ -90,19 +90,29 @@ def build_diary(date: datetime.date, events: list[dict],
     topics = list(dict.fromkeys(e["topic"] for e in events))
 
     seed = None
+    open_threads = []
     open_events = [e for e in events if e.get("open")]
     if consumed_topics:
         open_events = [e for e in open_events
                        if not any(_same_topic(e.get("topic", ""), c)
                                   for c in consumed_topics)]
-    if open_events:
-        last = open_events[-1]
-        seed = {
-            "topic": last["topic"],
-            "sourceMember": last["member"],
-            "quote": last.get("quote", ""),
-            "note": f"{last['member']}の{last['topic']}の話、途中で終わっていたのが気になってる。",
+    for e in open_events:
+        frag = {
+            "topic": e["topic"],
+            "sourceMember": e["member"],
+            "quote": e.get("quote", ""),
+            "note": f"{e['member']}の{e['topic']}の話、途中で終わっていたのが気になってる。",
         }
+        # One fragment per topic: a later event on the same topic
+        # replaces the earlier one (the newest words win). The seed
+        # is the last thread; the rest used to be lost here — they
+        # now ride into the open-threads ledger (cycle.update_ledger)
+        # so an unfinished topic can be returned to on a later day.
+        open_threads = [t for t in open_threads
+                        if not _same_topic(t["topic"], frag["topic"])]
+        open_threads.append(frag)
+    if open_threads:
+        seed = open_threads[-1]
 
     data = {
         "date": date.isoformat(),
@@ -112,6 +122,7 @@ def build_diary(date: datetime.date, events: list[dict],
         "topics": topics,
         "participants": list(dict.fromkeys(e["member"] for e in events)),
         "seed": seed,
+        "openThreads": open_threads,
     }
     body_parts.append("## 今日わかったこと")
     body_parts.append("今日の出来事は、明日の種になる。")

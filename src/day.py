@@ -95,6 +95,10 @@ class Day:
         self.topic_seed_loader = topic_seed_loader
         self._living_seed: dict | None = None
         self._living_count = 0
+        # Set when the last cluster actually spends the related
+        # seed (a ledger thread or an archive topic): the diary's
+        # ledger upkeep spends only threads the day truly visited.
+        self._related_used = False
         self.voice = voice
         self.video = video
         # Living lines breathe: in live operation a gap (minutes, from
@@ -205,6 +209,8 @@ class Day:
         self._living_count += 1
         if not seed:
             return
+        if self.related_seed is not None and seed is self.related_seed:
+            self._related_used = True
         # A signpost first: the conversation runs in the present
         # progressive, so a glance should still be able to tell what
         # is being talked about — the header names the topic, and a
@@ -287,6 +293,22 @@ class Day:
         # and joins the archive its future topics may resurface from.
         cycle.save_seed(self.out_dir, meta["seed"])
         cycle.append_archive(self.out_dir, meta)
+        # The open-threads ledger rides on the diary: threads this
+        # day was actually handed (the morning seed, the living
+        # topic, a related thread the last cluster truly visited)
+        # are spent, and tonight's still-open threads beyond the
+        # one seed.json carries are kept for a later return visit.
+        handed = set()
+        for s in (self.seed, self._living_seed):
+            if s and s.get("topic"):
+                handed.add(s["topic"])
+        if self._related_used and self.related_seed \
+                and self.related_seed.get("topic"):
+            handed.add(self.related_seed["topic"])
+        cycle.update_ledger(self.out_dir, self.date,
+                            structure.get("openThreads") or [],
+                            handed,
+                            (structure.get("seed") or {}).get("topic"))
 
 
 def run_day(llm, poster, date: datetime.date, weather: dict | None,

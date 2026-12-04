@@ -269,6 +269,14 @@ def main():
             related = _cycle.related_past_seed(
                 archive, seed["topic"], {yesterday, today.isoformat()}) \
                 if seed else None
+            # An open thread from the ledger is a better return
+            # visit than an archive string match: it is genuinely
+            # unfinished and carries the speaker's own words.
+            if seed:
+                _ledger = _cycle.ledger_seed(
+                    ROOT / "out", today, seed["topic"])
+                if _ledger is not None:
+                    related = _ledger
 
             def share_seed_loader(_today=today):
                 shares = [s for s in _cycle.load_shares(

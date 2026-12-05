@@ -57,6 +57,14 @@ A fifth kind trials a candidate local LLM (see modeltrial.py):
 The battery is fixed in modeltrial.py; the result — texts and
 measurements — is posted back the same way, with the full report
 attached as a file.
+
+A sixth kind is the shadow comparison (see shadow.py), stage 1
+of putting a trialled model to work: the house's real material
+(duty, living lines, a diary section) replayed through the
+production model and the candidate, per-call health counted.
+
+    影比べ：<what to check>
+    モデル：<ollama tag>
 """
 
 import json
@@ -67,6 +75,7 @@ import urllib.request
 from pathlib import Path
 
 from modeltrial import parse_modeltrial_request
+from shadow import parse_shadow_request
 from topics import append_topics, parse_topics_request
 
 DEFAULT_IMAGE = "deformer_luna.png"
@@ -274,7 +283,8 @@ class ExperimentWatcher:
             req = parse_request(msg.get("content", "")) or \
                 parse_pixel_request(msg.get("content", "")) or \
                 parse_costume_request(msg.get("content", "")) or \
-                parse_modeltrial_request(msg.get("content", ""))
+                parse_modeltrial_request(msg.get("content", "")) or \
+                parse_shadow_request(msg.get("content", ""))
             if req is None:
                 continue
             req["id"] = msg["id"]
@@ -282,7 +292,10 @@ class ExperimentWatcher:
             req_dir.mkdir(parents=True, exist_ok=True)
             (req_dir / f"{msg['id']}.json").write_text(
                 json.dumps(req, ensure_ascii=False, indent=1), encoding="utf-8")
-            if req.get("kind") == "modeltrial":
+            if req.get("kind") == "shadow":
+                print(f"experiment: shadow comparison request received "
+                      f"'{req['note']}' (model={req['model']})", flush=True)
+            elif req.get("kind") == "modeltrial":
                 print(f"experiment: model trial request received "
                       f"'{req['note']}' (model={req['model']})", flush=True)
             elif req.get("kind") == "pixel":
@@ -360,6 +373,10 @@ def run_pending(out_dir: Path, video, poster, trial_ctx=None) -> bool:
             if _run_modeltrial(req_path, req, out_dir, poster, trial_ctx):
                 return True
             continue
+        if req.get("kind") == "shadow":
+            if _run_shadow(req_path, req, out_dir, poster, trial_ctx):
+                return True
+            continue
         if req.get("kind") == "pixel":
             return _run_pixel(req_path, req, out_dir, video, poster)
         if req.get("kind") == "costume":
@@ -390,6 +407,23 @@ def run_pending(out_dir: Path, video, poster, trial_ctx=None) -> bool:
     return False
 
 
+def _gate(trial_ctx, headroom: float) -> tuple[bool, str]:
+    """The starting gates shared by the model jobs (trial and
+    shadow): ComfyUI idle, GPU cool, and enough room before the
+    next day job for this job's own headroom."""
+    import modeltrial
+    queue_busy = modeltrial.comfy_queue_busy(trial_ctx["comfy_base"])
+    temp = None
+    if trial_ctx.get("temp_c"):
+        try:
+            temp = trial_ctx["temp_c"]()
+        except Exception:
+            temp = None
+    return modeltrial.can_start(
+        trial_ctx["now_minutes"](), queue_busy, temp,
+        trial_ctx.get("temp_limit", 85.0), headroom=headroom)
+
+
 def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,
                     poster, trial_ctx) -> bool:
     """One model trial (see modeltrial.py). False means only
@@ -408,16 +442,7 @@ def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,
                     "現行モデルだよ。候補のモデルを指定してね。")
         (req_path.parent / f"{req_path.stem}.done").touch()
         return True
-    queue_busy = modeltrial.comfy_queue_busy(trial_ctx["comfy_base"])
-    temp = None
-    if trial_ctx.get("temp_c"):
-        try:
-            temp = trial_ctx["temp_c"]()
-        except Exception:
-            temp = None
-    ok, why = modeltrial.can_start(
-        trial_ctx["now_minutes"](), queue_busy, temp,
-        trial_ctx.get("temp_limit", 85.0))
+    ok, why = _gate(trial_ctx, modeltrial.HEADROOM_MINUTES)
     if not ok:
         print(f"modeltrial: deferred '{req['model']}' ({why})", flush=True)
         return False
@@ -470,6 +495,55 @@ def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,
     except Exception as e:
         print(f"modeltrial: FAILED '{req['model']}': {e}", flush=True)
         poster.post("work", "実験", f"モデル試運転が失敗したよ: {e}")
+    (req_path.parent / f"{req_path.stem}.done").touch()
+    return True
+
+
+def _run_shadow(req_path: Path, req: dict, out_dir: Path,
+                poster, trial_ctx) -> bool:
+    """One shadow comparison (see shadow.py): the candidate on
+    the house's real material, against the production model.
+    Same contract as _run_modeltrial — False is only "deferred"."""
+    import modeltrial
+    import shadow
+    if not trial_ctx or not trial_ctx.get("production_model"):
+        poster.post("work", "実験",
+                    "影比べが失敗したよ: お家のモデル設定が読めなかった")
+        (req_path.parent / f"{req_path.stem}.done").touch()
+        return True
+    production = trial_ctx["production_model"]
+    if req["model"] == production:
+        poster.post("work", "実験",
+                    f"影比べは受け付けなかったよ: {req['model']} は"
+                    "現行モデルだよ。候補のモデルを指定してね。")
+        (req_path.parent / f"{req_path.stem}.done").touch()
+        return True
+    ok, why = _gate(trial_ctx, shadow.HEADROOM_MINUTES)
+    if not ok:
+        print(f"shadow: deferred '{req['model']}' ({why})", flush=True)
+        return False
+    print(f"shadow: starting '{req['model']}'", flush=True)
+    try:
+        client = modeltrial.TrialClient(trial_ctx["ollama_base"])
+        result = shadow.run_shadow_battery(
+            req, client=client, production_model=production,
+            temp_c=trial_ctx.get("temp_c"),
+            temp_limit=trial_ctx.get("temp_limit", 85.0))
+        report = shadow.build_shadow_report(req, result, production)
+        report_path = out_dir / "experiments" / f"{req_path.stem}-shadow.md"
+        report_path.write_text(report, encoding="utf-8")
+        summary = "\n".join(
+            [f"影比べの結果だよ: {req['model']}",
+             f"確認したいこと: {req.get('note', '')}"]
+            + [shadow.config_summary(c) for c in result["configs"]]
+            + ([f"打ち切り: {result['abort']}"] if result["abort"] else []))
+        poster.post("work", "実験", summary)
+        poster.post("work", "実験", "全文レポートを付けたよ。",
+                    file_path=report_path)
+        print(f"shadow: done '{req['model']}'", flush=True)
+    except Exception as e:
+        print(f"shadow: FAILED '{req['model']}': {e}", flush=True)
+        poster.post("work", "実験", f"影比べが失敗したよ: {e}")
     (req_path.parent / f"{req_path.stem}.done").touch()
     return True
 

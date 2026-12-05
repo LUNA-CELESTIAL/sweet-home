@@ -108,7 +108,8 @@ def minutes_until_next_job(now_minutes: float) -> float:
 
 
 def can_start(now_minutes: float, queue_busy: bool | None,
-              temp_c: float | None, temp_limit: float) -> tuple[bool, str]:
+              temp_c: float | None, temp_limit: float,
+              headroom: float = HEADROOM_MINUTES) -> tuple[bool, str]:
     """The starting gates. queue_busy/temp_c of None mean the
     check itself failed — unverifiable is a no: the trial waits
     for a gap where the house can actually see the machine."""
@@ -118,7 +119,7 @@ def can_start(now_minutes: float, queue_busy: bool | None,
         return False, "ComfyUIのキューが空いていない"
     if temp_c is not None and temp_c >= temp_limit:
         return False, "GPUが熱い"
-    if minutes_until_next_job(now_minutes) < HEADROOM_MINUTES:
+    if minutes_until_next_job(now_minutes) < headroom:
         return False, "次の定時ジョブまで余裕がない"
     return True, ""
 
@@ -178,10 +179,13 @@ class TrialClient:
 
     def generate(self, model: str, prompt: str,
                  images: list[str] | None = None,
-                 timeout: float = CALL_TIMEOUT_SECONDS) -> dict:
+                 timeout: float = CALL_TIMEOUT_SECONDS,
+                 think: bool | None = None) -> dict:
         body = {"model": model, "prompt": prompt, "stream": False}
         if images:
             body["images"] = images
+        if think is not None:
+            body["think"] = think
         t0 = time.monotonic()
         data = self.post_json(f"{self.base_url}/api/generate", body, timeout)
         seconds = time.monotonic() - t0
@@ -190,6 +194,7 @@ class TrialClient:
         eval_seconds = (data.get("eval_duration") or 0) / 1e9
         return {
             "model": model, "prompt": prompt, "text": text,
+            "think": think,
             "seconds": round(seconds, 1), "chars": len(text),
             "eval_count": eval_count,
             "tok_per_sec": round(eval_count / eval_seconds, 1)

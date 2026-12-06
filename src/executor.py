@@ -201,6 +201,9 @@ def day_jobs(day, site_export_path=None) -> list[TimedJob]:
         TimedJob(12 * 60 + 30, "living 2", lambda: day.living()),
         TimedJob(14 * 60 + 30, "living 3", lambda: day.living()),
         TimedJob(20 * 60, "evening duty", day.evening, heavy=True, protected=True),
+        # The solo/pair trial slot (2026-12-07..12-20, solopair.py):
+        # in the window before the diary, inert outside the trial.
+        TimedJob(20 * 60 + 45, "solo/pair", lambda: day.solo_pair()),
         TimedJob(21 * 60 + 30, "diary", lambda: day.diary(site_export_path),
                  retries=1),
     ]

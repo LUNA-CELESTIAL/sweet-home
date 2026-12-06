@@ -57,7 +57,7 @@ class Day:
                  out_dir: Path = Path("out"), voice=None, video=None,
                  line_gap_minutes=None, sleeper=None, llm_release=None,
                  share_seed_loader=None, related_seed: dict | None = None,
-                 topic_seed_loader=None):
+                 topic_seed_loader=None, ledger_loader=None):
         self.llm = llm
         self.poster = poster
         self.date = date
@@ -93,6 +93,12 @@ class Day:
         # under the living room, used only when neither a share
         # nor a diary seed gives the day its topic.
         self.topic_seed_loader = topic_seed_loader
+        # The open-threads ledger, loaded lazily at the evening
+        # slot: a pair day is composed from it (solopair.py).
+        self.ledger_loader = ledger_loader
+        # Set when a pair slot actually spent time on a ledger
+        # thread: the diary's ledger upkeep then spends it.
+        self._pair_topic: str | None = None
         self._living_seed: dict | None = None
         self._living_count = 0
         # Set when the last cluster actually spends the related
@@ -252,6 +258,96 @@ class Day:
         self.record({"minutes": EVENING_MINUTES, "member": member["name"],
                             "topic": "夜の当番", "quote": text})
 
+    def _solopair_seed(self) -> dict | None:
+        """The seed wheel for the solo slot: share > yesterday's
+        diary seed > weekly theme > a related past topic. Mirrors
+        the living room's resolution without touching its state."""
+        share_seed = None
+        if self.share_seed_loader is not None:
+            try:
+                share_seed = self.share_seed_loader()
+            except Exception:
+                share_seed = None
+        seed = share_seed or self.seed
+        if seed is None and self.topic_seed_loader is not None:
+            try:
+                seed = self.topic_seed_loader()
+            except Exception:
+                seed = None
+        return seed or self.related_seed
+
+    def solo_pair(self):
+        """The trial slot (see solopair.py): one solo or pair
+        sitting in the window before the diary, so what is said
+        there can seep into tonight's diary through the day's
+        event pool. Inert outside the trial window. The living
+        room's own clusters are untouched — this is an addition,
+        and its thread returns to the room through the ledger."""
+        import solopair as _sp
+        if not _sp.in_trial(self.date):
+            return
+        duty = duty_member(self.date, "evening")
+        entries: list[dict] = []
+        if self.ledger_loader is not None:
+            try:
+                entries = self.ledger_loader() or []
+            except Exception:
+                entries = []
+        plan = _sp.plan_for(self.date, duty["id"], entries)
+        if plan is None:
+            return
+        if plan["kind"] == "pair":
+            seed = _sp.thread_seed(plan["thread"])
+        else:
+            seed = self._solopair_seed()
+        if not seed:
+            return  # no topic anywhere on the wheel: a quiet day
+        anchor = plan["member"]
+        if plan["kind"] == "pair":
+            header = (f"―― ペアの時間：{anchor['name']} × "
+                      f"{plan['partner']['name']} ――")
+        else:
+            header = f"―― ソロの時間：{anchor['name']} ――"
+        about = seed.get("about") or cycle.about_for_seed(seed)
+        if about:
+            header += f"\n{about}"
+        quiet = _sp.ask_mood(self.llm, anchor, seed, plan["kind"])
+        self.poster.post("living", "リビング", header)
+        if quiet is not None:
+            # The pass right: her one line is the whole slot, and
+            # it reaches the diary like any other word of the day.
+            # A pair thread is NOT spent by a passed evening.
+            self.poster.post("living", anchor["name"], quiet)
+            self.record({"minutes": _sp.SLOT_MINUTES,
+                         "member": anchor["name"],
+                         "topic": seed["topic"], "quote": quiet})
+            self.result["solo_pair"] = {"kind": plan["kind"], "quiet": True}
+            self._release()
+            return
+        posted = {"n": 0}
+
+        def on_line(t):
+            if posted["n"] > 0 and self.line_gap_minutes and self.sleeper:
+                self.sleeper(self.line_gap_minutes())
+            posted["n"] += 1
+            self.poster.post("living", t["name"], t["text"])
+
+        if plan["kind"] == "pair":
+            transcript, _pool = run_session(
+                seed, _sp.pair_order(plan), self.llm, on_line=on_line)
+            if transcript:
+                self._pair_topic = seed["topic"]
+        else:
+            transcript = _sp.run_solo(seed, anchor, self.llm, on_line=on_line)
+        if transcript:
+            self.record({"minutes": _sp.SLOT_MINUTES,
+                         "member": anchor["name"],
+                         "topic": seed["topic"],
+                         "quote": transcript[-1]["text"], "open": True})
+        self.result["solo_pair"] = {"kind": plan["kind"], "quiet": False,
+                                    "lines": len(transcript)}
+        self._release()
+
     def diary(self, site_export_path: Path | None = None):
         writer = writer_for(self.date)
         consumed = {(s or {}).get("topic") for s in
@@ -305,6 +401,10 @@ class Day:
         if self._related_used and self.related_seed \
                 and self.related_seed.get("topic"):
             handed.add(self.related_seed["topic"])
+        if self._pair_topic:
+            # A pair slot that actually talked over a ledger thread
+            # hands that thread to the day, like a return visit.
+            handed.add(self._pair_topic)
         cycle.update_ledger(self.out_dir, self.date,
                             structure.get("openThreads") or [],
                             handed,

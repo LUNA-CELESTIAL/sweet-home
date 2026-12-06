@@ -298,7 +298,9 @@ def main():
                       llm_release=getattr(llm, "release", None),
                       share_seed_loader=share_seed_loader,
                       related_seed=related,
-                      topic_seed_loader=topic_seed_loader)
+                      topic_seed_loader=topic_seed_loader,
+                      ledger_loader=lambda: _cycle.load_ledger(
+                          ROOT / "out", today))
             executor = Executor(now_minutes, lambda m: time.sleep(m * 60),
                                 temp_c, float(cfg.get("GPU_TEMP_LIMIT_C", "85")),
                                 heavy_cooldown_minutes=float(

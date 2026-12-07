@@ -154,6 +154,13 @@ def main():
         # The header carries a one-line explanation under the title
         # line (composed from the seed's own material).
         assert "\n" in headings[0], headings[0]
+        # A continuing topic is NOT re-introduced: the middle
+        # cluster's signpost is the title line only, so the same
+        # first-person sentence is never posted twice in a day
+        # (2026-12-07). A changed topic (the related return visit)
+        # earns its explanation again.
+        assert "\n" not in headings[1], headings[1]
+        assert "\n" in headings[-1], headings[-1]
 
         # share_to_seed's about: vlog shares explain themselves from
         # their presentation material; plain shares from their first

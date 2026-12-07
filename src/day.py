@@ -101,6 +101,10 @@ class Day:
         self._pair_topic: str | None = None
         self._living_seed: dict | None = None
         self._living_count = 0
+        # The topic whose explanation line the living room has
+        # already signposted today: a continuing topic is not
+        # re-introduced (see living()).
+        self._signposted_topic: str | None = None
         # Set when the last cluster actually spends the related
         # seed (a ledger thread or an archive topic): the diary's
         # ledger upkeep spends only threads the day truly visited.
@@ -222,10 +226,16 @@ class Day:
         # is being talked about — the header names the topic, and a
         # one-line explanation (composed by code from the seed's own
         # material, never a new generation) says which thing it is.
+        # The explanation is an introduction, though: it is posted
+        # only when the topic changes. Re-posting the same
+        # first-person sentence at every cluster read as Luna
+        # repeating her own remark verbatim all day (2026-12-07).
         header = f"―― {seed['sourceMember']}の「{seed['topic']}」の話 ――"
-        about = seed.get("about") or cycle.about_for_seed(seed)
-        if about:
-            header += f"\n{about}"
+        if seed["topic"] != self._signposted_topic:
+            about = seed.get("about") or cycle.about_for_seed(seed)
+            if about:
+                header += f"\n{about}"
+            self._signposted_topic = seed["topic"]
         self.poster.post("living", "リビング", header)
         posted = {"n": 0}
 

@@ -469,7 +469,14 @@ def run_stage2(out_dir: Path, llm, poster, date, event_minutes: int) -> dict | N
         "id": f"vlog-{path.stem}", "member": "ルナ", "text": req["memo"],
         "url": "", "topic": req["title"], "minutes": event_minutes,
         "theme": req.get("theme", ""), "highlight": req.get("highlight", "")})
-    quote = impressions[0]["text"] if impressions else req["memo"]
+    # The event's quote is read everywhere as the member's own
+    # words (本人の言葉): the screening's member is Luna, so the
+    # quote is her memo's comment — never a sister's impression.
+    # An impression filed under Luna's name resurfaced the next
+    # day as her "own words" in the living room (2026-12-07).
+    memo_lines = [ln for ln in req["memo"].splitlines() if ln.strip()]
+    quote = ("\n".join(memo_lines[1:]).strip() if len(memo_lines) > 1
+             else req["memo"])
     return {"minutes": event_minutes, "member": "ルナ",
             "topic": req["title"], "quote": quote, "open": True}
 

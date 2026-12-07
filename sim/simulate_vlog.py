@@ -157,6 +157,11 @@ def main():
         date = datetime.date(2026, 11, 26)
         event = vlog.run_stage2(out, llm, poster, date, 15 * 60)
         assert event is not None and event["topic"] == "朝の光のなかで", event
+        # The screening event's quote is Luna's own memo words,
+        # never a sister's impression filed under her name
+        # (2026-12-07).
+        assert event["quote"] == "同じルナのまま、朝の光の中で静かに待っている。顔のずれなし。", event
+        assert "静けさが、ちゃんと届いたよ" not in event["quote"], event
         vlog_posts = [p for p in poster.posts if p["channel"] == "vlog"]
         assert vlog_posts[0]["author"] == "ルナ" and vlog_posts[0]["file"], vlog_posts
         assert len(vlog_posts) == 4, vlog_posts  # video + 3 impressions

@@ -57,7 +57,8 @@ class Day:
                  out_dir: Path = Path("out"), voice=None, video=None,
                  line_gap_minutes=None, sleeper=None, llm_release=None,
                  share_seed_loader=None, related_seed: dict | None = None,
-                 topic_seed_loader=None, ledger_loader=None):
+                 topic_seed_loader=None, ledger_loader=None,
+                 solopair_llm=None):
         self.llm = llm
         self.poster = poster
         self.date = date
@@ -120,6 +121,9 @@ class Day:
         # Called when a part's generation is done, to hand the GPU
         # back (live Ollama unloads its model). Offline: None.
         self.llm_release = llm_release
+        # The solo/pair trial slot may run on its own model client
+        # (solopair.MODEL); every other part uses self.llm.
+        self.solopair_llm = solopair_llm
         self.result: dict = {}
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -171,6 +175,17 @@ class Day:
     def _release(self):
         if self.llm_release is not None:
             self.llm_release()
+
+    def _release_slot(self):
+        """End of the solo/pair slot: hand back the house model's
+        VRAM as usual, and unload the slot's own model too, so the
+        diary that follows loads the house model into a free GPU."""
+        self._release()
+        if self.solopair_llm is not None:
+            try:
+                self.solopair_llm.release()
+            except Exception:
+                pass
 
     def morning(self):
         member = duty_member(self.date, "morning")
@@ -321,7 +336,8 @@ class Day:
         about = seed.get("about") or cycle.about_for_seed(seed)
         if about:
             header += f"\n{about}"
-        quiet = _sp.ask_mood(self.llm, anchor, seed, plan["kind"])
+        llm = self.solopair_llm or self.llm
+        quiet = _sp.ask_mood(llm, anchor, seed, plan["kind"])
         self.poster.post("living", "リビング", header)
         if quiet is not None:
             # The pass right: her one line is the whole slot, and
@@ -332,7 +348,7 @@ class Day:
                          "member": anchor["name"],
                          "topic": seed["topic"], "quote": quiet})
             self.result["solo_pair"] = {"kind": plan["kind"], "quiet": True}
-            self._release()
+            self._release_slot()
             return
         posted = {"n": 0}
 
@@ -344,11 +360,11 @@ class Day:
 
         if plan["kind"] == "pair":
             transcript, _pool = run_session(
-                seed, _sp.pair_order(plan), self.llm, on_line=on_line)
+                seed, _sp.pair_order(plan), llm, on_line=on_line)
             if transcript:
                 self._pair_topic = seed["topic"]
         else:
-            transcript = _sp.run_solo(seed, anchor, self.llm, on_line=on_line)
+            transcript = _sp.run_solo(seed, anchor, llm, on_line=on_line)
         if transcript:
             self.record({"minutes": _sp.SLOT_MINUTES,
                          "member": anchor["name"],
@@ -356,7 +372,7 @@ class Day:
                          "quote": transcript[-1]["text"], "open": True})
         self.result["solo_pair"] = {"kind": plan["kind"], "quiet": False,
                                     "lines": len(transcript)}
-        self._release()
+        self._release_slot()
 
     def diary(self, site_export_path: Path | None = None):
         writer = writer_for(self.date)

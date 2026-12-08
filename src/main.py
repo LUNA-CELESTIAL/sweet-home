@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from config import check_live_ready, load_env  # noqa: E402
 from day import Day, run_day  # noqa: E402
+import solopair  # noqa: E402
 from executor import Executor, day_jobs  # noqa: E402
 from llm import OllamaClient  # noqa: E402
 from poster import ConsolePoster, DiscordPoster  # noqa: E402
@@ -289,6 +290,10 @@ def main():
             def topic_seed_loader(_today=today):
                 return _topics.topic_seed_for(ROOT / "out", _today.isoformat())
 
+            # The solo/pair trial slot runs on its own model
+            # (solopair.MODEL, Ruru's decision 2026-12-08); the
+            # client is only ever used by that one slot.
+            slot_llm = OllamaClient(llm.base_url, solopair.MODEL)
             day = Day(llm, poster, today,
                       fetch_today(cfg.get("WEATHER_AREA_CODE", "130000")),
                       seed, [],
@@ -296,6 +301,7 @@ def main():
                       line_gap_minutes=lambda: _random.uniform(gap_lo, gap_hi),
                       sleeper=lambda m: time.sleep(m * 60),
                       llm_release=getattr(llm, "release", None),
+                      solopair_llm=slot_llm,
                       share_seed_loader=share_seed_loader,
                       related_seed=related,
                       topic_seed_loader=topic_seed_loader,

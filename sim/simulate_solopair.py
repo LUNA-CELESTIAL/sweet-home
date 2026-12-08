@@ -130,6 +130,34 @@ assert ev and ev[0]["topic"] == "昨日の種" and ev[0].get("open")
 assert day.result["solo_pair"] == {"kind": "solo", "quiet": False, "lines": 3}
 print("ok: talked solo posts header + 3 lines and records the event")
 
+# --- the slot runs on its own model client (2026-12-08) ---------------------
+class ExplodingLLM:
+    def generate(self, prompt: str, speaker_id: str = "") -> str:
+        raise AssertionError("the house model must not be used by the slot")
+
+
+class SlotLLM(ScriptLLM):
+    def __init__(self, mood: str):
+        super().__init__(mood)
+        self.released = False
+
+    def release(self):
+        self.released = True
+
+
+assert solopair.MODEL == "qwen4-35b-a3b-vl"
+poster = CapPoster()
+slot_llm = SlotLLM("「話したいな」")
+day = Day(ExplodingLLM(), poster, D(2026, 12, 7), None, seed, [],
+          out_dir=Path(tempfile.mkdtemp()), ledger_loader=lambda: [],
+          solopair_llm=slot_llm)
+day.solo_pair()
+living = [p for p in poster.posts if p[0] == "living"]
+assert len(living) == 1 + 3, living  # header + three lines, all via slot
+assert slot_llm.released  # the slot model is unloaded for the diary
+print("ok: solo/pair slot generates only through its own model client "
+      "and releases it afterwards")
+
 # --- end to end: a passed pair spends nothing ------------------------------
 poster = CapPoster()
 day = make_day(date, ScriptLLM("「今日は静かにしてたいな」"), poster, ledger,

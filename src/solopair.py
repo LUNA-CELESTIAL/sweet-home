@@ -22,7 +22,9 @@ talked; a passed evening leaves the thread open.
 The trial window is fixed: 2026-12-07 (Mon) through 2026-12-20
 (Sun), 14 days. Outside it this module plans nothing and the job
 is inert. Evaluation with Ruru: 2026-12-21 — continue or fold.
-The production model is untouched by this trial.
+Since 2026-12-08 this slot alone runs on the candidate model
+(MODEL below, Ruru's decision); every other production path
+keeps the house model.
 """
 
 import datetime
@@ -33,6 +35,15 @@ from session import build_packet, extract_line, is_broken_line
 TRIAL_START = datetime.date(2026, 12, 7)
 TRIAL_DAYS = 14
 SLOT_MINUTES = 20 * 60 + 45
+
+# Trial-slot model override (Ruru's decision, 2026-12-08): for the
+# rest of the trial, this slot alone runs on the Qwen4 candidate
+# while every other production path keeps the house model (.env is
+# untouched). The point is to watch the candidate under real
+# production conditions — tag cleaning and house prompt shapes —
+# which the raw-API model trials could not show. Retire with the
+# trial; the 2026-12-21 evaluation decides the house model.
+MODEL = "qwen4-35b-a3b-vl"
 
 _BY_NAME = {p["name"]: p for p in PERSONAS}
 

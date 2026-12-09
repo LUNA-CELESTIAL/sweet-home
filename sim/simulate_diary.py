@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from diary import build_diary  # noqa: E402
+from diary import build_diary, split_post  # noqa: E402
 from duty import compose, duty_member  # noqa: E402
 from llm import clean_response  # noqa: E402
 
@@ -137,6 +137,37 @@ def main():
     assert meta_d["seed"] == structure["seed"], meta_d
     assert meta_d["thread"]["premise"], meta_d          # signpost from fallbacks
     assert dead.calls == 1, dead.calls
+
+    # A rich day's diary must reach #日記 whole (2026-12-08/09: the
+    # Discord post used to be cut at 1900 chars, silently dropping
+    # the closing sections, the signature and the thread).
+    # split_post packs section blocks into Discord-sized messages,
+    # in order, and drops nothing.
+    sections_text = []
+    for h in ["朝", "昼", "午後", "夕方", "夜"]:
+        sections_text.append(f"## {h}のこと — 話題{h}\n" + "\n".join(
+            f"{h}の出来事{i}についての文章です。" * 6 for i in range(6)))
+    long_post = ("ある一日\n\n" + "\n\n".join(sections_text)
+                 + "\n\n## 今日わかったこと\n分かったことの文章。\n\n— ルナ"
+                 + "\n\n―― いまの話 ――\n前提: 前提の文。\n今日の進み: 進みの文。"
+                   "\n残っている問い: 問いの文。")
+    assert len(long_post) > 1950, len(long_post)
+    chunks = split_post(long_post)
+    assert len(chunks) >= 2, chunks
+    assert all(len(c) <= 1900 for c in chunks), [len(c) for c in chunks]
+    joined = "\n\n".join(chunks)
+    for h in ["朝", "昼", "午後", "夕方", "夜"]:
+        assert f"## {h}のこと" in joined
+    assert "— ルナ" in joined
+    assert joined.endswith("残っている問い: 問いの文。"), joined[-60:]
+    assert "…" not in joined
+    # A short post stays a single, untouched message.
+    assert split_post("短い日記\n\n本文。") == ["短い日記\n\n本文。"]
+    # One over-long section is split at line boundaries, still whole.
+    huge = "題\n\n## 朝のこと\n" + "\n".join("あ" * 100 for _ in range(30))
+    hchunks = split_post(huge)
+    assert all(len(c) <= 1900 for c in hchunks), [len(c) for c in hchunks]
+    assert "".join(hchunks).count("あ") == 3000
 
     nxt = datetime.date(2026, 11, 23)
     member = duty_member(nxt, "morning")

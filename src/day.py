@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 import cycle
-from diary import build_diary, writer_for
+from diary import build_diary, split_post, writer_for
 from duty import compose, duty_member
 from export_site import build_entry, merge
 from generate import diary_prose
@@ -439,9 +439,15 @@ class Day:
             diary_post += (f"\n\n―― いまの話 ――\n前提: {thread['premise']}"
                            f"\n今日の進み: {thread['progress']}"
                            f"\n残っている問い: {thread['question']}")
-        if len(diary_post) > 1950:  # stay inside Discord's limit
-            diary_post = diary_post[:1900].rsplit("\n", 1)[0] + "\n…"
-        self.poster.post("diary", writer["name"], diary_post)
+        if len(diary_post) > 1950:  # too long for one Discord message
+            # Split at section boundaries and post the diary whole,
+            # in order — never cut it (2026-12-08/09: truncating at
+            # 1900 chars silently dropped the closing sections, the
+            # signature and the thread on rich days).
+            for chunk in split_post(diary_post):
+                self.poster.post("diary", writer["name"], chunk)
+        else:
+            self.poster.post("diary", writer["name"], diary_post)
         self.result["diary"] = meta
         (self.out_dir / f"diary-{self.date.isoformat()}.md").write_text(md, encoding="utf-8")
         (self.out_dir / f"diary-{self.date.isoformat()}.json").write_text(

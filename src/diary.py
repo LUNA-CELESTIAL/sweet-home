@@ -129,3 +129,71 @@ def build_diary(date: datetime.date, events: list[dict],
     body_parts.append("")
     body_parts.append(f"— {writer['name']}")
     return data, "\n".join(body_parts)
+
+
+def _split_block(block: str, limit: int) -> list[str]:
+    """Split one over-long block at line boundaries; a single line
+    longer than the limit is cut hard. Nothing is dropped."""
+    parts: list[str] = []
+    cur = ""
+    for line in block.split("\n"):
+        while len(line) > limit:
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        joined = f"{cur}\n{line}" if cur else line
+        if len(joined) <= limit:
+            cur = joined
+        else:
+            parts.append(cur)
+            cur = line
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def split_post(text: str, limit: int = 1900) -> list[str]:
+    """Split a diary post into Discord-sized messages, in order.
+
+    Blocks begin at section headings (## …) and at the ―― いまの話 ――
+    signpost; blocks are packed so a message ends at a boundary
+    whenever one fits. Until 2026-12-09 the post was instead cut at
+    1900 chars with a "…", which silently ate the diary's tail —
+    the closing sections, the signature and the thread — on every
+    rich day (2026-12-08 and 2026-12-09 in a row). Splitting keeps
+    the whole diary in #日記, which is also what the weekly carry
+    to the site reads.
+    """
+    blocks: list[str] = []
+    cur: list[str] = []
+    for line in text.split("\n"):
+        if (line.startswith("## ") or line.startswith("―― ")) and cur:
+            blocks.append("\n".join(cur))
+            cur = []
+        cur.append(line)
+    if cur:
+        blocks.append("\n".join(cur))
+
+    chunks: list[str] = []
+    cur = ""
+    for block in blocks:
+        block = block.strip("\n")
+        if not block.strip():
+            continue
+        if len(block) > limit:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.extend(_split_block(block, limit))
+            continue
+        joined = f"{cur}\n\n{block}" if cur else block
+        if len(joined) <= limit:
+            cur = joined
+        else:
+            chunks.append(cur)
+            cur = block
+    if cur:
+        chunks.append(cur)
+    return chunks

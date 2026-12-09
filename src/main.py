@@ -196,6 +196,13 @@ def main():
                     {str(guild["owner_id"]), str(me["id"])})
                 threading.Thread(target=vlog_watcher.run_forever, daemon=True).start()
                 print("vlog watcher: listening in the work channel")
+                from dutyprompt import DutyPromptWatcher
+                duty_watcher = DutyPromptWatcher(
+                    cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
+                    ROOT / "out", ROOT / "out" / "dutyprompt-state.json",
+                    {str(guild["owner_id"]), str(me["id"])})
+                threading.Thread(target=duty_watcher.run_forever, daemon=True).start()
+                print("duty prompt watcher: listening in the work channel")
             except Exception as e:
                 print(f"discord control unavailable (house continues): {e}")
         # Plan-driven: each part of the day runs at its planned time,
@@ -286,6 +293,7 @@ def main():
                 return _cycle.share_to_seed(shares[-1]) if shares else None
 
             import topics as _topics
+            import dutyprompt as _dutyprompt
 
             def topic_seed_loader(_today=today):
                 return _topics.topic_seed_for(ROOT / "out", _today.isoformat())
@@ -306,7 +314,9 @@ def main():
                       related_seed=related,
                       topic_seed_loader=topic_seed_loader,
                       ledger_loader=lambda: _cycle.load_ledger(
-                          ROOT / "out", today))
+                          ROOT / "out", today),
+                      duty_prompt_loader=lambda d, s: _dutyprompt.load_prompt(
+                          ROOT / "out", d, s))
             executor = Executor(now_minutes, lambda m: time.sleep(m * 60),
                                 temp_c, float(cfg.get("GPU_TEMP_LIMIT_C", "85")),
                                 heavy_cooldown_minutes=float(

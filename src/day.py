@@ -14,9 +14,9 @@ from pathlib import Path
 
 import cycle
 from diary import build_diary, writer_for
-from duty import duty_member
+from duty import compose, duty_member
 from export_site import build_entry, merge
-from generate import diary_prose, duty_text
+from generate import diary_prose
 from session import run_session
 
 LIVING_TIMES = [10 * 60 + 30, 12 * 60 + 30, 14 * 60 + 30]
@@ -58,7 +58,7 @@ class Day:
                  line_gap_minutes=None, sleeper=None, llm_release=None,
                  share_seed_loader=None, related_seed: dict | None = None,
                  topic_seed_loader=None, ledger_loader=None,
-                 solopair_llm=None):
+                 solopair_llm=None, duty_prompt_loader=None):
         self.llm = llm
         self.poster = poster
         self.date = date
@@ -97,6 +97,10 @@ class Day:
         # The open-threads ledger, loaded lazily at the evening
         # slot: a pair day is composed from it (solopair.py).
         self.ledger_loader = ledger_loader
+        # Luna's directed duty prompts (dutyprompt.py), loaded at
+        # each duty slot: she directs the greeting like a vlog,
+        # and the deterministic composition is the fallback.
+        self.duty_prompt_loader = duty_prompt_loader
         # Set when a pair slot actually spent time on a ledger
         # thread: the diary's ledger upkeep then spends it.
         self._pair_topic: str | None = None
@@ -147,7 +151,25 @@ class Day:
         self.events.append(event)
         self._save_events()
 
-    def _duty_with_media(self, member: dict, slot: str, text: str):
+    def _duty_prompt(self, slot: str) -> dict | None:
+        """Luna's directed duty prompt for this date+slot, if she
+        sent one (dutyprompt.py). A loader failure reads as 'no
+        direction', never as a failed greeting."""
+        if self.duty_prompt_loader is None:
+            return None
+        try:
+            return self.duty_prompt_loader(self.date.isoformat(), slot)
+        except Exception:
+            return None
+
+    def _weather_text(self) -> str:
+        w = self.weather
+        if isinstance(w, dict):
+            return w.get("raw", "") or "静かな朝"
+        return str(w) if w else "静かな朝"
+
+    def _duty_with_media(self, member: dict, slot: str, text: str,
+                         situation: dict | None = None):
         voice_path = video_path = None
         if self.video is not None:
             # The video speaks the line itself (H3 native audio), so
@@ -158,7 +180,7 @@ class Day:
                     self.date.toordinal() + (0 if slot == "morning" else 1),
                     self.out_dir / "video" / f"{self.date.isoformat()}-{slot}.mp4",
                     speech=text, weather=self.weather if slot == "morning" else None,
-                    duration=10)
+                    duration=10, situation=situation)
             except Exception as e:
                 print(f"video failed for {slot} duty, falling back to voice: {e}")
                 video_path = None
@@ -189,9 +211,22 @@ class Day:
 
     def morning(self):
         member = duty_member(self.date, "morning")
-        text = duty_text(self.llm, member, "morning", self.weather, self.seed)
+        prompt = self._duty_prompt("morning")
+        if prompt:
+            # Luna directed today's greeting: her line, verbatim,
+            # and her staging where she gave it.
+            text = prompt["line"]
+            situation = {k: prompt.get(k)
+                         for k in ("scene", "mood", "closing")}
+        else:
+            # No direction today: the deterministic composition.
+            # Plain on purpose — the fallback must never produce a
+            # line that sounds strange standing alone, and it never
+            # carries a diary fragment (2026-12-09).
+            text = compose(member, "morning", self._weather_text(), None)
+            situation = None
         self._release()  # hand VRAM to the video render that follows
-        self._duty_with_media(member, "morning", text)
+        self._duty_with_media(member, "morning", text, situation)
         self.result["morning"] = text
         self.record({"minutes": MORNING_MINUTES, "member": member["name"],
                             "topic": "朝の当番", "quote": text})
@@ -276,9 +311,16 @@ class Day:
 
     def evening(self):
         member = duty_member(self.date, "evening")
-        text = duty_text(self.llm, member, "evening", None, None)
+        prompt = self._duty_prompt("evening")
+        if prompt:
+            text = prompt["line"]
+            situation = {k: prompt.get(k)
+                         for k in ("scene", "mood", "closing")}
+        else:
+            text = compose(member, "evening", "", None)
+            situation = None
         self._release()  # hand VRAM to the video render that follows
-        self._duty_with_media(member, "evening", text)
+        self._duty_with_media(member, "evening", text, situation)
         self.result["evening"] = text
         self.record({"minutes": EVENING_MINUTES, "member": member["name"],
                             "topic": "夜の当番", "quote": text})

@@ -143,7 +143,12 @@ def main():
                    share_seed_loader=lambda: cycle.share_to_seed(shares[-1]),
                    related_seed=related)
         day2.morning()
-        assert any("水やりの花" in p for p in day2.llm.prompts), "day2 duty lost the seed"
+        # Duty no longer carries the seed (2026-12-09): greetings
+        # are Luna-directed or the deterministic composition, and
+        # a diary fragment in a greeting read as backstage talk.
+        # The seed's road into the day is the living room, below.
+        duty_posts = [p["text"] for p in poster2.posts if p["channel"] == "duty"]
+        assert duty_posts and "水やりの花" not in duty_posts[0], duty_posts
         day2.living()
         day2.living()
         day2.living()

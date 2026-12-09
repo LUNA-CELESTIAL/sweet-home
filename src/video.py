@@ -70,11 +70,17 @@ def situation_for(slot: str, weather: dict | None) -> str:
 
 
 def build_video_prompt(member: dict, slot: str, speech: str | None = None,
-                       weather: dict | None = None, duration: float = 5) -> str:
+                       weather: dict | None = None, duration: float = 5,
+                       situation: dict | None = None) -> str:
     """Timed H3 prompt. With a speech line, the video speaks it —
     chibi_bot's way: the phrase is embedded in the action segment
     and H3's native audio carries the voice with lip sync. The
-    member's actual look anchors identity, as before."""
+    member's actual look anchors identity, as before.
+
+    `situation` carries Luna's directed staging for the duty
+    (dutyprompt.py): scene / mood / closing override the matching
+    fields of the staging table, per field, so a partial direction
+    still stands on the table's defaults."""
     look = member.get("look", "chibi anime girl")
     if not speech:
         if slot == "morning":
@@ -90,6 +96,10 @@ def build_video_prompt(member: dict, slot: str, speech: str | None = None,
             f"00:02-00:05 (SHOT 2): She {action}. Creative anime transition, vivid colors, smooth motion."
         )
     pose, closing, mood = SITUATIONS[situation_for(slot, weather)]
+    if situation:
+        pose = situation.get("scene") or pose
+        closing = situation.get("closing") or closing
+        mood = situation.get("mood") or mood
     speak_end = duration * 0.7
     return (
         f"Cinematic 2D anime motion starting from <Picture 1>. The character is {look}. "
@@ -176,10 +186,12 @@ class ComfyUIClient:
 
     def generate(self, member: dict, slot: str, seed: int, out_path: Path,
                  image: str | None = None, speech: str | None = None,
-                 weather: dict | None = None, duration: float = 5) -> Path:
+                 weather: dict | None = None, duration: float = 5,
+                 situation: dict | None = None) -> Path:
         image = image or f"deformer_{member['id']}.png"
         return self.generate_raw(
-            build_video_prompt(member, slot, speech, weather, duration),
+            build_video_prompt(member, slot, speech, weather, duration,
+                               situation),
             seed, out_path, image, duration)
 
     def generate_raw(self, prompt_text: str, seed: int, out_path: Path,

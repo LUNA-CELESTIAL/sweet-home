@@ -155,17 +155,19 @@ def main():
         headings = [p["text"] for p in poster2.posts
                     if p["channel"] == "living" and p["author"] == "リビング"]
         assert "朝の動画できた" in headings[0], headings
-        assert "水やりの花と蕾" in headings[-1], headings
+        # A share takes the first cluster only (2026-12-17): the
+        # middle cluster falls to yesterday's diary seed, and the
+        # related variant of that same topic is not a return visit.
+        assert "水やりの花" in headings[1], headings
+        assert "水やりの花" in headings[-1], headings
         # The header carries a one-line explanation under the title
         # line (composed from the seed's own material).
         assert "\n" in headings[0], headings[0]
-        # A continuing topic is NOT re-introduced: the middle
-        # cluster's signpost is the title line only, so the same
-        # first-person sentence is never posted twice in a day
-        # (2026-12-07). A changed topic (the related return visit)
-        # earns its explanation again.
-        assert "\n" not in headings[1], headings[1]
-        assert "\n" in headings[-1], headings[-1]
+        # A changed topic earns its explanation again; a continuing
+        # topic is NOT re-introduced (2026-12-07), so the last
+        # cluster's signpost is the title line only.
+        assert "\n" in headings[1], headings[1]
+        assert "\n" not in headings[-1], headings[-1]
 
         # share_to_seed's about: vlog shares explain themselves from
         # their presentation material; plain shares from their first
@@ -174,6 +176,7 @@ def main():
             "id": "vlog-9", "member": "ルナ", "topic": "蕾のそばで",
             "text": "窓辺の蕾のそばに座っている。最後に微笑む。",
             "highlight": "最後の、カメラへの小さな微笑み"})
+        assert vlog_seed["kind"] == "vlog-share", vlog_seed
         assert vlog_seed["about"].startswith("今日 #vlog で上映した5秒「蕾のそばで」"), vlog_seed
         assert "見どころ：最後の" in vlog_seed["about"], vlog_seed
         vlog_seed2 = cycle.share_to_seed({

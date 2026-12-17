@@ -238,6 +238,11 @@ def share_to_seed(share: dict) -> dict:
             if first:
                 about += f"。{first}"
         seed["about"] = about
+        # The quote is Luna's screening memo, but the scene is not
+        # necessarily hers — the living header drops the member
+        # name for these (2026-12-17: 「ルナの『マフラーを整える』
+        # の話」read as Luna's scene; it was Selene's).
+        seed["kind"] = "vlog-share"
     else:
         about = _first_sentence(quote)
         if about:

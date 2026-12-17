@@ -105,6 +105,9 @@ class Day:
         # thread: the diary's ledger upkeep then spends it.
         self._pair_topic: str | None = None
         self._living_seed: dict | None = None
+        self._share_seed: dict | None = None
+        self._fallback_seed: dict | None = None
+        self._fallback_resolved = False
         self._living_count = 0
         # The topic whose explanation line the living room has
         # already signposted today: a continuing topic is not
@@ -231,6 +234,19 @@ class Day:
         self.record({"minutes": MORNING_MINUTES, "member": member["name"],
                             "topic": "朝の当番", "quote": text})
 
+    def _fallback_living_seed(self) -> dict | None:
+        """The non-share floor: yesterday's diary seed, else the
+        weekly theme. Resolved once."""
+        if not self._fallback_resolved:
+            self._fallback_resolved = True
+            self._fallback_seed = self.seed
+            if self._fallback_seed is None and self.topic_seed_loader is not None:
+                try:
+                    self._fallback_seed = self.topic_seed_loader()
+                except Exception:
+                    self._fallback_seed = None
+        return self._fallback_seed
+
     def _effective_living_seed(self) -> dict | None:
         if self._living_seed is None:
             share_seed = None
@@ -239,29 +255,36 @@ class Day:
                     share_seed = self.share_seed_loader()
                 except Exception:
                     share_seed = None
-            self._living_seed = share_seed or self.seed
-            if self._living_seed is None and self.topic_seed_loader is not None:
-                try:
-                    self._living_seed = self.topic_seed_loader()
-                except Exception:
-                    self._living_seed = None
+            self._share_seed = share_seed
+            self._living_seed = share_seed or self._fallback_living_seed()
             if share_seed:
                 self.record({
                     "minutes": MORNING_MINUTES + 30,
                     "member": share_seed["sourceMember"],
                     "topic": share_seed["topic"],
                     "quote": share_seed["quote"]})
+        current = self._living_seed
+        # A share takes the first cluster only (2026-12-17: the
+        # same vlog topic ran at 10:30 and 12:30 with near-identical
+        # openings). Later clusters fall to the diary seed / weekly
+        # theme when one exists; with no alternative the share
+        # continues rather than leaving the room silent.
+        if (self._living_count >= 1 and self._share_seed is not None
+                and current is self._share_seed):
+            fallback = self._fallback_living_seed()
+            if fallback and fallback["topic"] != self._share_seed["topic"]:
+                current = fallback
         # The day's last cluster may return to a related past topic.
         # "Related" must not mean "the same topic in other words":
         # a past variant of today's own topic (a shared >=3-char
         # run) is the same conversation, not a return visit.
         if (self._living_count == len(LIVING_TIMES) - 1
-                and self.related_seed and self._living_seed
-                and self.related_seed["topic"] != self._living_seed["topic"]
+                and self.related_seed and current
+                and self.related_seed["topic"] != current["topic"]
                 and cycle._shared_run(self.related_seed["topic"],
-                                      self._living_seed["topic"]) < 3):
+                                      current["topic"]) < 3):
             return self.related_seed
-        return self._living_seed
+        return current
 
     def living(self, cluster_order: list[str] | None = None):
         seed = self._effective_living_seed()
@@ -280,7 +303,10 @@ class Day:
         # only when the topic changes. Re-posting the same
         # first-person sentence at every cluster read as Luna
         # repeating her own remark verbatim all day (2026-12-07).
-        header = f"―― {seed['sourceMember']}の「{seed['topic']}」の話 ――"
+        if seed.get("kind") == "vlog-share":
+            header = f"―― 「{seed['topic']}」の話 ――"
+        else:
+            header = f"―― {seed['sourceMember']}の「{seed['topic']}」の話 ――"
         if seed["topic"] != self._signposted_topic:
             about = seed.get("about") or cycle.about_for_seed(seed)
             if about:

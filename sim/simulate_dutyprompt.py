@@ -125,6 +125,52 @@ def main():
         assert all(kw["situation"] is None for _, _, kw in video2.calls)
         print("fallback duty: deterministic lines, no LLM, no diary fragment")
 
+    # --- Voice duty (stage 1, 2026-12-17): a wav attached to the
+    # prompt renders Luna's duty with variant B; B failing falls
+    # to C; both failing falls to the native path. Other members'
+    # wavs are ignored.
+    import wave as _wave
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td)
+        wav_path = out / "duty-prompts" / "2026-12-18-morning.wav"
+        wav_path.parent.mkdir(parents=True)
+        with _wave.open(str(wav_path), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+            w.writeframes(b"\x00\x00" * 8000 * 8)
+        dutyprompt.save_prompt(out, {
+            "date": "2026-12-18", "slot": "morning",
+            "line": "おはよう、ルナです。", "scene": "", "mood": "",
+            "closing": "", "voice_file": "2026-12-18-morning.wav"})
+        loaded = dutyprompt.load_prompt(out, "2026-12-18", "morning")
+        assert loaded["voice_path"].endswith("2026-12-18-morning.wav")
+
+        class VoiceVideo(RecVideo):
+            def __init__(self, fail=()):
+                super().__init__(); self.fail = fail; self.variants = []
+            def generate_voice_duty(self, member, slot, seed, out_path,
+                                    speech, situation, wav, variant,
+                                    duration, speak):
+                self.variants.append(variant)
+                assert 10.0 <= duration <= 11.0 and speak == 8.0
+                if variant in self.fail:
+                    raise RuntimeError("boom")
+                return out_path
+
+        for fail, expect in [((), "B"), (("B",), "C"), (("B", "C"), None)]:
+            poster3, video3 = RecPoster(), VoiceVideo(fail)
+            day3 = Day(NoLLM(), poster3, datetime.date(2026, 12, 18),
+                       weather, None, [], out, video=video3,
+                       duty_prompt_loader=lambda d, s: dutyprompt.load_prompt(out, d, s))
+            day3.morning()
+            assert poster3.posts[0][2] == "おはよう、ルナです。"
+            if expect:
+                assert day3.result["voice_variant"]["morning"] == expect
+                assert video3.calls == []  # native path untouched
+            else:
+                assert video3.variants == ["B", "C"]
+                assert video3.calls  # native fallback ran
+        print("voice duty: B -> C -> native ladder holds")
+
     # --- video prompt: per-field overrides stand on the table
     member = duty_member(datetime.date(2026, 12, 10), "morning")
     member = dict(member, look="chibi girl with light blue hair")

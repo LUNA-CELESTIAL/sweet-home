@@ -172,23 +172,51 @@ class Day:
         return str(w) if w else "静かな朝"
 
     def _duty_with_media(self, member: dict, slot: str, text: str,
-                         situation: dict | None = None):
+                         situation: dict | None = None,
+                         voice_wav: str | None = None):
         voice_path = video_path = None
-        if self.video is not None:
+        seed = self.date.toordinal() + (0 if slot == "morning" else 1)
+        out_video = (self.out_dir / "video"
+                     / f"{self.date.isoformat()}-{slot}.mp4")
+        if self.video is not None and voice_wav and member["id"] == "luna":
+            # Stage 1 of the Irodori duty voice (2026-12-17): Luna
+            # prepared this line's voice in her own voice. B (audio
+            # latent) first, C (track replacement) as the return
+            # point, then the native path below. Luna only for now;
+            # a wav for anyone else is ignored, never misused.
+            import wave
+            try:
+                with wave.open(voice_wav) as w:
+                    speak = w.getnframes() / w.getframerate()
+            except Exception:
+                speak = 8.0
+            duration = min(max(speak + 2.5, 8.0), 13.0)
+            for variant in ("B", "C"):
+                try:
+                    video_path = self.video.generate_voice_duty(
+                        member, slot, seed, out_video, text, situation,
+                        Path(voice_wav), variant, duration, speak)
+                    self.result.setdefault("voice_variant", {})[slot] = variant
+                    print(f"duty voice: {slot} rendered with variant "
+                          f"{variant}", flush=True)
+                    break
+                except Exception as e:
+                    print(f"duty voice variant {variant} failed for "
+                          f"{slot}: {e}", flush=True)
+                    video_path = None
+        if self.video is not None and video_path is None:
             # The video speaks the line itself (H3 native audio), so
             # VOICEVOX is only the fallback for when there is no video.
             try:
                 video_path = self.video.generate(
-                    member, slot,
-                    self.date.toordinal() + (0 if slot == "morning" else 1),
-                    self.out_dir / "video" / f"{self.date.isoformat()}-{slot}.mp4",
+                    member, slot, seed, out_video,
                     speech=text, weather=self.weather if slot == "morning" else None,
                     duration=10, situation=situation)
             except Exception as e:
                 print(f"video failed for {slot} duty, falling back to voice: {e}")
                 video_path = None
-            if video_path:
-                self.result.setdefault("video", {})[slot] = str(video_path)
+        if video_path:
+            self.result.setdefault("video", {})[slot] = str(video_path)
         if video_path is None and self.voice is not None:
             voice_path = self.voice.synthesize(
                 member["id"], text,
@@ -221,7 +249,9 @@ class Day:
             text = prompt["line"]
             situation = {k: prompt.get(k)
                          for k in ("scene", "mood", "closing")}
+            voice_wav = prompt.get("voice_path")
         else:
+            voice_wav = None
             # No direction today: the deterministic composition.
             # Plain on purpose — the fallback must never produce a
             # line that sounds strange standing alone, and it never
@@ -229,7 +259,7 @@ class Day:
             text = compose(member, "morning", self._weather_text(), None)
             situation = None
         self._release()  # hand VRAM to the video render that follows
-        self._duty_with_media(member, "morning", text, situation)
+        self._duty_with_media(member, "morning", text, situation, voice_wav)
         self.result["morning"] = text
         self.record({"minutes": MORNING_MINUTES, "member": member["name"],
                             "topic": "朝の当番", "quote": text})
@@ -342,11 +372,13 @@ class Day:
             text = prompt["line"]
             situation = {k: prompt.get(k)
                          for k in ("scene", "mood", "closing")}
+            voice_wav = prompt.get("voice_path")
         else:
             text = compose(member, "evening", "", None)
             situation = None
+            voice_wav = None
         self._release()  # hand VRAM to the video render that follows
-        self._duty_with_media(member, "evening", text, situation)
+        self._duty_with_media(member, "evening", text, situation, voice_wav)
         self.result["evening"] = text
         self.record({"minutes": EVENING_MINUTES, "member": member["name"],
                             "topic": "夜の当番", "quote": text})

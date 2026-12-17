@@ -35,6 +35,13 @@ account — Luna's relay):
 staging table in video.py. Prompts are stored one file per
 date+slot under out/duty-prompts/, so a day's direction survives
 restarts and can be inspected.
+
+A wav may ride as a message attachment (2026-12-17, stage 1 of
+the Irodori duty voice): Luna prepares the line's voice in her
+own voice ahead of time, the house renders the duty video with
+the audio-latent workflow (B), falling back to track replacement
+(C) and then to H3's own voice. No wav, no change — the duty
+never waits on a voice.
 """
 
 import json
@@ -94,7 +101,12 @@ def load_prompt(out_dir: Path, date_iso: str, slot: str) -> dict | None:
         prompt = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
-    return prompt if prompt.get("line") else None
+    if not prompt.get("line"):
+        return None
+    voice = prompt.get("voice_file")
+    if voice and (out_dir / PROMPT_DIR / voice).exists():
+        prompt["voice_path"] = str(out_dir / PROMPT_DIR / voice)
+    return prompt
 
 
 class DutyPromptWatcher:
@@ -168,14 +180,28 @@ class DutyPromptWatcher:
                 continue
             prompt = parse_duty_prompt(msg.get("content", ""))
             if prompt is not None:
+                wav = next((a for a in msg.get("attachments") or []
+                            if str(a.get("filename", "")).lower()
+                            .endswith(".wav")), None)
+                if wav is not None:
+                    try:
+                        from experiment import download_attachment
+                        name = f"{prompt['date']}-{prompt['slot']}.wav"
+                        download_attachment(
+                            wav["url"], _prompt_dir(self.out_dir) / name)
+                        prompt["voice_file"] = name
+                    except Exception as e:
+                        print(f"duty prompt: voice wav failed: {e}",
+                              flush=True)
                 save_prompt(self.out_dir, prompt)
                 slot_ja = "朝" if prompt["slot"] == "morning" else "夜"
                 print(f"duty prompt: received {prompt['date']} {slot_ja} "
                       f"({len(prompt['line'])} chars)", flush=True)
                 # The receipt never starts with 当番プロンプト, so
                 # the watcher does not mistake it for a new prompt.
+                voice_note = "（声つき）" if prompt.get("voice_file") else ""
                 self._post(f"当番受け取り：{prompt['date']} の{slot_ja}の"
-                           f"当番プロンプトを受け取ったよ")
+                           f"当番プロンプトを受け取ったよ{voice_note}")
                 acted = "prompt"
         self._save_state()
         return acted

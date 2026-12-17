@@ -74,7 +74,8 @@ def situation_for(slot: str, weather: dict | None) -> str:
 
 def build_video_prompt(member: dict, slot: str, speech: str | None = None,
                        weather: dict | None = None, duration: float = 5,
-                       situation: dict | None = None) -> str:
+                       situation: dict | None = None,
+                       speak_seconds: float | None = None) -> str:
     """Timed H3 prompt. With a speech line, the video speaks it —
     chibi_bot's way: the phrase is embedded in the action segment
     and H3's native audio carries the voice with lip sync. The
@@ -103,7 +104,7 @@ def build_video_prompt(member: dict, slot: str, speech: str | None = None,
         pose = situation.get("scene") or pose
         closing = situation.get("closing") or closing
         mood = situation.get("mood") or mood
-    speak_end = duration * 0.7
+    speak_end = speak_seconds or duration * 0.7
     return (
         f"Cinematic 2D anime motion starting from <Picture 1>. The character is {look}. "
         f"Maintain exact character design, face, and clothing from <Picture 1>. "
@@ -122,7 +123,8 @@ class ComfyUIClient:
         if not workflow_path or workflow_path.startswith("（"):
             raise ValueError("COMFYUI_WORKFLOW_PATH is unset or still a placeholder")
         self.base_url = base_url.rstrip("/")
-        self.workflow = json.loads(Path(workflow_path).read_text(encoding="utf-8"))
+        self.workflow_path = Path(workflow_path)
+        self.workflow = json.loads(self.workflow_path.read_text(encoding="utf-8"))
         self.poll_seconds = poll_seconds
         self.timeout_seconds = timeout_seconds
         # Execution-level spacing: however the jobs were planned, two
@@ -196,6 +198,25 @@ class ComfyUIClient:
             build_video_prompt(member, slot, speech, weather, duration,
                                situation),
             seed, out_path, image, duration)
+
+    def generate_voice_duty(self, member: dict, slot: str, seed: int,
+                            out_path: Path, speech: str,
+                            situation: dict | None, wav_path: Path,
+                            variant: str, duration: float,
+                            speak_seconds: float) -> Path:
+        """Duty render in a prepared voice (Irodori, 2026-12-17):
+        variant B forces the audio latent so the mouth follows the
+        voice; C replaces the track only. The workflow files live
+        beside the duty workflow. Raises on failure — the caller
+        walks the fallback ladder."""
+        audio_name = self.upload_audio(
+            Path(wav_path), f"sweet-home-duty-voice-{out_path.stem}.wav")
+        workflow = self.workflow_path.parent / f"duty_h3_irodori_{variant}.json"
+        prompt = build_video_prompt(member, slot, speech, None, duration,
+                                    situation, speak_seconds=speak_seconds)
+        return self.generate_workflow_file(
+            workflow, prompt, seed, out_path,
+            f"deformer_{member['id']}.png", duration, audio=audio_name)
 
     def generate_raw(self, prompt_text: str, seed: int, out_path: Path,
                      image: str, duration: float = 5) -> Path:

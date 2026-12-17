@@ -65,6 +65,21 @@ production model and the candidate, per-call health counted.
 
     影比べ：<what to check>
     モデル：<ollama tag>
+
+A seventh kind tests whether the duty video's mouth follows a
+prepared voice (Irodori-TTS, 2026-12-17): the wav rides as a
+message attachment, the house uploads it to ComfyUI and renders
+with a named workflow variant — B forces the audio latent, C
+only replaces the audio track. The final sound is the wav itself
+either way. It runs under the same idle management as every
+experiment, never beside the house's own renders:
+
+    音声実験：<what to check>
+    方式：<B or C>
+    対象：<member id or name>
+    台詞：<the line the wav speaks>
+    尺：<seconds>
+    (wav attached to the message)
 """
 
 import json
@@ -199,6 +214,65 @@ def parse_costume_request(content: str) -> dict | None:
     return req
 
 
+AUDIO_WORKFLOWS = {"B": "duty_h3_irodori_B.json",
+                   "C": "duty_h3_irodori_C.json"}
+AUDIO_REQUIRED_NODES = {
+    "B": ["LoadAudio", "VAEEncodeAudio", "SolidMask",
+          "SetLatentNoiseMask", "LTXVSeparateAVLatent",
+          "LTXVConcatAVLatent", "CreateVideo"],
+    "C": ["LoadAudio", "CreateVideo"],
+}
+
+
+def parse_audio_request(content: str) -> dict | None:
+    text = content.strip()
+    if not text.startswith("音声実験"):
+        return None
+    lines = text.splitlines()
+    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    req = {"kind": "audio", "note": note, "variant": "", "member": "luna",
+           "line": "", "duration": 11.0, "seed": 20261217}
+    for ln in lines[1:]:
+        t = ln.strip()
+        if t.startswith("方式"):
+            req["variant"] = t.split("：", 1)[-1].split(":", 1)[-1].strip().upper()
+        elif t.startswith("対象"):
+            req["member"] = t.split("：", 1)[-1].split(":", 1)[-1].strip() or "luna"
+        elif t.startswith("台詞"):
+            req["line"] = t.split("：", 1)[-1].split(":", 1)[-1].strip()
+        elif t.startswith("尺"):
+            m = re.search(r"(\d+(?:\.\d+)?)", t)
+            if m:
+                req["duration"] = float(m.group(1))
+        elif t.lower().startswith("seed"):
+            m = re.search(r"(\d+)", t)
+            if m:
+                req["seed"] = int(m.group(1))
+    if req["variant"] not in AUDIO_WORKFLOWS or not req["line"]:
+        return None
+    try:
+        from personas import PERSONAS
+        for member in PERSONAS:
+            if req["member"] in (member["id"], member["name"]):
+                req["member"] = member["id"]
+                break
+    except Exception:
+        pass
+    return req
+
+
+def download_attachment(url: str, dest: Path) -> Path:
+    """Fetch a Discord attachment (the audio experiment's wav).
+    The CDN wants a browser-like User-Agent."""
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (sweet-home)"})
+    with urllib.request.urlopen(req, timeout=120) as res:
+        data = res.read()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest
+
+
 class ExperimentWatcher:
     """Polls the work channel for experiment requests, the same
     baseline way as the control watcher: history is never acted on,
@@ -280,7 +354,8 @@ class ExperimentWatcher:
                     self._post(f"週間テーマを受け取ったよ（{added}件）。"
                                "その日のリビングで使うね。")
                 continue
-            req = parse_request(msg.get("content", "")) or \
+            req = parse_audio_request(msg.get("content", "")) or \
+                parse_request(msg.get("content", "")) or \
                 parse_pixel_request(msg.get("content", "")) or \
                 parse_costume_request(msg.get("content", "")) or \
                 parse_modeltrial_request(msg.get("content", "")) or \
@@ -290,9 +365,28 @@ class ExperimentWatcher:
             req["id"] = msg["id"]
             req_dir = self.out_dir / "experiments"
             req_dir.mkdir(parents=True, exist_ok=True)
+            if req.get("kind") == "audio":
+                wav = next((a for a in msg.get("attachments") or []
+                            if str(a.get("filename", "")).lower()
+                            .endswith(".wav")), None)
+                if wav is None:
+                    self._post("音声実験を受け取ったけど、wavの添付が"
+                               "なかったよ。wavを付けて出し直してね。")
+                    continue
+                try:
+                    download_attachment(wav["url"],
+                                        req_dir / f"{msg['id']}.wav")
+                except Exception as e:
+                    self._post(f"音声実験のwavを受け取れなかったよ: {e}")
+                    continue
+                req["audio_file"] = f"{msg['id']}.wav"
             (req_dir / f"{msg['id']}.json").write_text(
                 json.dumps(req, ensure_ascii=False, indent=1), encoding="utf-8")
-            if req.get("kind") == "shadow":
+            if req.get("kind") == "audio":
+                print(f"experiment: audio request received "
+                      f"'{req['note']}' (variant={req['variant']}, "
+                      f"member={req['member']})", flush=True)
+            elif req.get("kind") == "shadow":
                 print(f"experiment: shadow comparison request received "
                       f"'{req['note']}' (model={req['model']})", flush=True)
             elif req.get("kind") == "modeltrial":
@@ -381,6 +475,8 @@ def run_pending(out_dir: Path, video, poster, trial_ctx=None) -> bool:
             return _run_pixel(req_path, req, out_dir, video, poster)
         if req.get("kind") == "costume":
             return _run_costume(req_path, req, out_dir, video, poster)
+        if req.get("kind") == "audio":
+            return _run_audio(req_path, req, out_dir, video, poster)
         print(f"experiment: starting '{req['note']}'", flush=True)
         out_video = out_dir / "experiments" / f"{req_path.stem}.mp4"
         try:
@@ -544,6 +640,53 @@ def _run_shadow(req_path: Path, req: dict, out_dir: Path,
     except Exception as e:
         print(f"shadow: FAILED '{req['model']}': {e}", flush=True)
         poster.post("work", "実験", f"影比べが失敗したよ: {e}")
+    (req_path.parent / f"{req_path.stem}.done").touch()
+    return True
+
+
+def _run_audio(req_path: Path, req: dict, out_dir: Path, video, poster) -> bool:
+    """One audio experiment: does the mouth follow the prepared
+    voice? B forces the audio latent, C replaces the track only;
+    the final sound is the attached wav itself either way. Node
+    availability is checked before anything queues, and a failure
+    is reported to the work channel and closed — no silent retry."""
+    from personas import by_id
+    from video import build_video_prompt
+    variant = req["variant"]
+    print(f"experiment: starting audio {variant} '{req['note']}'", flush=True)
+    out_video = out_dir / "experiments" / f"{req_path.stem}-audio{variant}.mp4"
+    try:
+        missing = video.missing_nodes(AUDIO_REQUIRED_NODES[variant])
+        if missing:
+            raise RuntimeError(
+                "ComfyUIに必要なノードがないよ: " + ", ".join(missing))
+        wav_path = out_dir / "experiments" / req["audio_file"]
+        audio_name = video.upload_audio(
+            wav_path, f"sweet-home-audio-exp-{req_path.stem}.wav")
+        member = by_id(req["member"])
+        prompt = build_video_prompt(member, "evening", speech=req["line"],
+                                    duration=req["duration"])
+        workflow = (Path(__file__).resolve().parent.parent / "workflows"
+                    / AUDIO_WORKFLOWS[variant])
+        video.generate_workflow_file(
+            workflow, prompt, req.get("seed", 20261217), out_video,
+            f"deformer_{req['member']}.png", req["duration"],
+            audio=audio_name)
+        sheet = extract_frame_sheet(out_video)
+        poster.post(
+            "work", "実験",
+            f"音声実験の結果だよ（{variant}案）。\n"
+            f"確認したいこと: {req['note']}\n台詞: {req['line']}",
+            file_path=out_video)
+        if sheet is not None:
+            poster.post("work", "実験", "フレーム切り出し（1fps、左から1秒ごと）",
+                        file_path=sheet)
+        print(f"experiment: done audio {variant} '{req['note']}'", flush=True)
+    except Exception as e:
+        print(f"experiment: FAILED audio {variant} '{req['note']}': {e}",
+              flush=True)
+        poster.post("work", "実験",
+                    f"音声実験（{variant}案）が失敗したよ: {e}")
     (req_path.parent / f"{req_path.stem}.done").touch()
     return True
 

@@ -16,18 +16,21 @@ import urllib.request
 from pathlib import Path
 
 
-def fill_template(node, prompt: str, seed: int, image: str = "", duration: float = 5):
+def fill_template(node, prompt: str, seed: int, image: str = "",
+                  duration: float = 5, audio: str = ""):
     if isinstance(node, dict):
-        return {k: fill_template(v, prompt, seed, image, duration) for k, v in node.items()}
+        return {k: fill_template(v, prompt, seed, image, duration, audio)
+                for k, v in node.items()}
     if isinstance(node, list):
-        return [fill_template(v, prompt, seed, image, duration) for v in node]
+        return [fill_template(v, prompt, seed, image, duration, audio)
+                for v in node]
     if isinstance(node, str):
         if node == "{seed}":
             return seed
         if node == "{duration}":
             return duration
         return (node.replace("{prompt}", prompt).replace("{seed}", str(seed))
-                .replace("{image}", image))
+                .replace("{image}", image).replace("{audio}", audio))
     return node
 
 
@@ -203,6 +206,26 @@ class ComfyUIClient:
         workflow = fill_template(self.workflow, prompt_text, seed, image, duration)
         return self._run_workflow(workflow, out_path)
 
+    def missing_nodes(self, names: list[str]) -> list[str]:
+        """Which of these node classes ComfyUI does not have — checked
+        before an experiment queues anything (2026-12-17, the audio
+        experiment's B variant needs nodes the duty workflow never
+        used)."""
+        info = self._json("/object_info")
+        return [n for n in names if n not in info]
+
+    def generate_workflow_file(self, workflow_path: Path, prompt_text: str,
+                               seed: int, out_path: Path, image: str,
+                               duration: float, audio: str = "") -> Path:
+        """One render from a named workflow file (the audio
+        experiment's B/C variants live beside the duty workflow).
+        Same courtesies as every other render: pace, readiness,
+        queue-wait, all inside _run_workflow."""
+        workflow = fill_template(
+            json.loads(Path(workflow_path).read_text(encoding="utf-8")),
+            prompt_text, seed, image, duration, audio)
+        return self._run_workflow(workflow, out_path)
+
     def generate_image(self, workflow: dict, out_path: Path) -> Path:
         """Submit a caller-built API workflow (pixel i2i) and
         download its image. Same courtesies as video — readiness,
@@ -211,6 +234,13 @@ class ComfyUIClient:
                                   pace_seconds=self.image_pace_seconds)
 
     def upload_image(self, image_path: Path, name: str) -> str:
+        return self.upload_file(image_path, name, "image/png")
+
+    def upload_audio(self, audio_path: Path, name: str) -> str:
+        return self.upload_file(audio_path, name, "audio/wav")
+
+    def upload_file(self, file_path: Path, name: str,
+                    content_type: str) -> str:
         """Upload an image into ComfyUI's input folder (multipart
         POST /upload/image) and return the name the workflow's
         image node should use. Born for vlog chaining: the last
@@ -226,8 +256,8 @@ class ComfyUIClient:
             f"name=\"overwrite\"\r\n\r\ntrue\r\n"
             f"--{boundary}\r\nContent-Disposition: form-data; "
             f"name=\"image\"; filename=\"{name}\"\r\n"
-            f"Content-Type: image/png\r\n\r\n"
-        ).encode() + Path(image_path).read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode() + Path(file_path).read_bytes() + f"\r\n--{boundary}--\r\n".encode()
         req = urllib.request.Request(
             self.base_url + "/upload/image", data=body, method="POST",
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})

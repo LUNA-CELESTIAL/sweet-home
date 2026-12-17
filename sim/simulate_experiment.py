@@ -102,6 +102,18 @@ def main():
     assert "translucent trapezoid skirt panels" in ctext, ctext
     assert set(costume.IDENTITY_TAGS) == {"luna"}
 
+    # Audio experiment: parse, and the plain experiment parser must
+    # not swallow it (it starts with 音声実験, not 実験).
+    from experiment import parse_audio_request
+    areq = parse_audio_request(
+        "音声実験：口が声に追従するか（C案）\n方式：C\n対象：ルナ\n"
+        "台詞：こんばんは、るる。\n尺：11")
+    assert areq is not None and areq["kind"] == "audio", areq
+    assert areq["variant"] == "C" and areq["member"] == "luna", areq
+    assert areq["line"] == "こんばんは、るる。" and areq["duration"] == 11.0
+    assert parse_audio_request("音声実験：方式なし\n台詞：x") is None
+    assert parse_request("音声実験：x\n方式：C\n台詞：y") is None
+
     with tempfile.TemporaryDirectory() as td:
         out = Path(td)
         batches = [
@@ -179,6 +191,41 @@ def main():
         assert "translucent skirt panels" in cwf2["2"]["inputs"]["text"]
         ctexts = [p["text"] for p in poster.posts if p["channel"] == "work"]
         assert any("衣装実験の結果" in t and "luna" in t for t in ctexts), ctexts
+
+        # An audio request runs through the named workflow variant,
+        # uploads its wav, and posts the result; a missing node
+        # fails it closed with a report, never a silent retry.
+        (out / "experiments" / "08.wav").write_bytes(b"fake wav")
+        (out / "experiments" / "08.json").write_text(_json.dumps(
+            {"kind": "audio", "note": "口が声に追従するか（C案）",
+             "variant": "C", "member": "luna",
+             "line": "こんばんは、るる。", "duration": 11.0,
+             "seed": 20261217, "audio_file": "08.wav", "id": "08"},
+            ensure_ascii=False), encoding="utf-8")
+
+        class FakeAudioVideo(FakeVideo):
+            def missing_nodes(self, names):
+                return []
+
+            def upload_audio(self, path, name):
+                self.calls.append(("upload", name))
+                return name
+
+            def generate_workflow_file(self, workflow, prompt, seed,
+                                       out_path, image, duration, audio=""):
+                self.calls.append(("audio", workflow.name, image,
+                                   duration, audio))
+                assert "こんばんは、るる。" in prompt
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b"fake mp4")
+                return out_path
+
+        avideo = FakeAudioVideo()
+        assert run_pending(out, avideo, poster) is True
+        assert ("audio", "duty_h3_irodori_C.json", "deformer_luna.png",
+                11.0, "sweet-home-audio-exp-08.wav") in avideo.calls, avideo.calls
+        atexts = [p["text"] for p in poster.posts if p["channel"] == "work"]
+        assert any("音声実験の結果" in t and "C案" in t for t in atexts), atexts
 
         assert run_pending(out, video, poster) is True
         assert video.calls and video.calls[0][1].startswith("deformer_luna"), video.calls

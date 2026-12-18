@@ -125,10 +125,10 @@ def main():
         assert all(kw["situation"] is None for _, _, kw in video2.calls)
         print("fallback duty: deterministic lines, no LLM, no diary fragment")
 
-    # --- Voice duty (stage 1, 2026-12-17): a wav attached to the
-    # prompt renders Luna's duty with variant B; B failing falls
-    # to C; both failing falls to the native path. Other members'
-    # wavs are ignored.
+    # --- Voice duty (stage 1 Luna 2026-12-17, Nano added
+    # 2026-12-18): a wav attached to the prompt renders the duty
+    # with variant B; B failing falls to C; both failing falls
+    # to the native path. Other members' wavs are ignored.
     import wave as _wave
     with tempfile.TemporaryDirectory() as td:
         out = Path(td)
@@ -170,6 +170,34 @@ def main():
                 assert video3.variants == ["B", "C"]
                 assert video3.calls  # native fallback ran
         print("voice duty: B -> C -> native ladder holds")
+
+        # Nano's evening duty (2026-12-19) renders in her prepared
+        # voice too; a wav for a member outside the whitelist
+        # (Selene's 2026-12-18 evening) is ignored.
+        for date_s, slot, line, expect_voice in [
+                ("2026-12-19", "evening", "こんばんは、ナノだよ。", True),
+                ("2026-12-18", "evening", "こんばんは、セレーネです。", False)]:
+            wav_n = out / "duty-prompts" / f"{date_s}-{slot}.wav"
+            with _wave.open(str(wav_n), "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+                w.writeframes(b"\x00\x00" * 8000 * 8)
+            dutyprompt.save_prompt(out, {
+                "date": date_s, "slot": slot, "line": line,
+                "scene": "", "mood": "", "closing": "",
+                "voice_file": f"{date_s}-{slot}.wav"})
+            poster4, video4 = RecPoster(), VoiceVideo()
+            y, m, d = (int(x) for x in date_s.split("-"))
+            day4 = Day(NoLLM(), poster4, datetime.date(y, m, d),
+                       weather, None, [], out, video=video4,
+                       duty_prompt_loader=lambda dd, s: dutyprompt.load_prompt(out, dd, s))
+            day4.evening()
+            assert poster4.posts[0][2] == line
+            if expect_voice:
+                assert day4.result["voice_variant"]["evening"] == "B"
+                assert video4.calls == []
+            else:
+                assert video4.variants == [] and video4.calls
+        print("voice duty: Nano in, non-whitelist wav ignored")
 
     # --- video prompt: per-field overrides stand on the table
     member = duty_member(datetime.date(2026, 12, 10), "morning")

@@ -21,6 +21,12 @@ from session import run_session
 
 LIVING_TIMES = [10 * 60 + 30, 12 * 60 + 30, 14 * 60 + 30]
 
+# Members whose duty may render in a prepared Irodori voice
+# (stage 1: Luna, 2026-12-17; Nano added 2026-12-18 by Ruru's
+# decision, first run her 2026-12-19 evening duty). A wav
+# attached for anyone else is ignored, never misused.
+VOICE_DUTY_MEMBERS = {"luna", "nano"}
+
 
 def cluster_order_for(seed: dict, date: datetime.date, cluster_idx: int) -> list[str]:
     """Who talks in a living cluster, by role — not a fixed rotation
@@ -178,12 +184,13 @@ class Day:
         seed = self.date.toordinal() + (0 if slot == "morning" else 1)
         out_video = (self.out_dir / "video"
                      / f"{self.date.isoformat()}-{slot}.mp4")
-        if self.video is not None and voice_wav and member["id"] == "luna":
-            # Stage 1 of the Irodori duty voice (2026-12-17): Luna
-            # prepared this line's voice in her own voice. B (audio
-            # latent) first, C (track replacement) as the return
-            # point, then the native path below. Luna only for now;
-            # a wav for anyone else is ignored, never misused.
+        if (self.video is not None and voice_wav
+                and member["id"] in VOICE_DUTY_MEMBERS):
+            # Irodori duty voice (stage 1 Luna 2026-12-17, Nano
+            # added 2026-12-18): the line's voice was prepared in
+            # the member's own voice. B (audio latent) first, C
+            # (track replacement) as the return point, then the
+            # native path below.
             import wave
             try:
                 with wave.open(voice_wav) as w:

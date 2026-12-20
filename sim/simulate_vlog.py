@@ -1,5 +1,5 @@
 """Vlog verification (offline): request -> preview in the work
-channel -> screening memo -> #vlog post + sister impressions ->
+channel -> screening memo -> #vlog post (no sister comments) ->
 cycle. Failure reaches only the work channel. The render and the
 model are faked; the wiring and state machine are what is checked.
 Run: python3 sim/simulate_vlog.py  (stdlib only)
@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT / "src"))
 import cycle  # noqa: E402
 import edit as edit_mod  # noqa: E402
 import vlog  # noqa: E402
-from llm import FakeLLM  # noqa: E402
 from poster import ConsolePoster  # noqa: E402
 from vlog import (VlogWatcher, parse_memo, parse_reject,  # noqa: E402
                   parse_vlog_request, split_memo_edit)
@@ -150,26 +149,19 @@ def main():
         assert vlog.run_edit(out, poster) is True
         assert vlog.requests_by_state(out, "edited"), "not edited"
 
-        script = {pid: ["「静けさが、ちゃんと届いたよ。」"] * 2
-                  for pid in ("sirius", "spica", "stella", "selene",
-                              "nano", "hina", "kohaku")}
-        llm = FakeLLM(script)
         date = datetime.date(2026, 11, 26)
-        event = vlog.run_stage2(out, llm, poster, date, 15 * 60)
+        event = vlog.run_stage2(out, poster, date, 15 * 60)
         assert event is not None and event["topic"] == "朝の光のなかで", event
-        # The screening event's quote is Luna's own memo words,
-        # never a sister's impression filed under her name
-        # (2026-12-07).
+        # The screening event's quote is Luna's own memo words.
         assert event["quote"] == "同じルナのまま、朝の光の中で静かに待っている。顔のずれなし。", event
         assert "静けさが、ちゃんと届いたよ" not in event["quote"], event
         vlog_posts = [p for p in poster.posts if p["channel"] == "vlog"]
         assert vlog_posts[0]["author"] == "ルナ" and vlog_posts[0]["file"], vlog_posts
-        assert len(vlog_posts) == 4, vlog_posts  # video + 3 impressions
-        assert all("上映メモ" in p or "同じルナ" in p for p in llm.prompts), llm.prompts[:1]
+        assert len(vlog_posts) == 1, vlog_posts  # video only, no sister comments
         shares = cycle.load_shares(out, date.isoformat())
         assert any(s["topic"] == "朝の光のなかで" for s in shares), shares
         assert vlog.requests_by_state(out, "screened"), "request not closed as screened"
-        assert vlog.run_stage2(out, llm, poster, date, 15 * 60) is None
+        assert vlog.run_stage2(out, poster, date, 15 * 60) is None
 
         # Failure path: generation error -> work channel only.
         req2 = parse_vlog_request(REQUEST)
@@ -209,7 +201,7 @@ def main():
             and "目の色" in rejected[0][1]["reject_reason"], rejected
         assert watcher_r.poll_once() is None  # memo finds no previewed take
         assert vlog.requests_by_state(out, "memo_ready") == []
-        assert vlog.run_stage2(out, FakeLLM({}), ConsolePoster(),
+        assert vlog.run_stage2(out, ConsolePoster(),
                                datetime.date(2026, 11, 26), 900) is None
 
     # Two takes waiting (retake previewed before take 1 was
@@ -335,8 +327,7 @@ def main():
 
     # Presentation + edit: themed request, memo with an edit line.
     # The screening post carries テーマ/見どころ (never 意図), the
-    # cover goes first, the screened file is the edited one, and
-    # impressions are fed the 見どころ.
+    # cover goes first and the screened file is the edited one.
     with tempfile.TemporaryDirectory() as td:
         out = Path(td)
         r = parse_vlog_request(THEMED)
@@ -387,12 +378,8 @@ def main():
         _, stored = vlog.requests_by_state(out, "edited")[0]
         assert stored["edited_file"] == "60-edited.mp4", stored
 
-        script = {pid: ["「最後の微笑み、見たよ。」"] * 2
-                  for pid in ("sirius", "spica", "stella", "selene",
-                                  "nano", "hina", "kohaku")}
-        llm_p = FakeLLM(script)
         date = datetime.date(2026, 11, 26)
-        event = vlog.run_stage2(out, llm_p, poster_p, date, 15 * 60)
+        event = vlog.run_stage2(out, poster_p, date, 15 * 60)
         assert event is not None
         posts = [p for p in poster_p.posts if p["channel"] == "vlog"]
         assert posts[0]["text"].startswith("表紙"), posts[0]
@@ -400,7 +387,7 @@ def main():
         assert "テーマ：そばにいる" in posts[1]["text"], posts[1]
         assert "見どころ：最後の" in posts[1]["text"], posts[1]
         assert "意図" not in posts[1]["text"], posts[1]
-        assert all("見どころ" in p for p in llm_p.prompts), llm_p.prompts[:1]
+        assert len(posts) == 2, posts  # cover + video, no comments
         shares_p = cycle.load_shares(out, date.isoformat())
         assert shares_p and shares_p[0].get("highlight", "").startswith("最後の"), shares_p
         assert shares_p[0].get("theme", "").startswith("そばにいる"), shares_p

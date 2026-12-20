@@ -331,7 +331,7 @@ def main():
                 # promises: not while paused, not while hot. The
                 # video client itself adds pace and queue-wait.
                 # Order: experiments, then vlog stage 1 (render),
-                # then vlog stage 2 (screening + impressions).
+                # then vlog stage 2 (screening).
                 # The no-work outcomes are logged only when they
                 # change, so the log shows state, not noise; pieces
                 # that run log themselves in their own modules.
@@ -374,7 +374,7 @@ def main():
                 if _vlog.run_edit(ROOT / "out", poster):
                     idle_state["last"] = "ran"
                     return True
-                event = _vlog.run_stage2(ROOT / "out", llm, poster, today,
+                event = _vlog.run_stage2(ROOT / "out", poster, today,
                                          int(now_minutes()))
                 if event is not None:
                     day.record(event)

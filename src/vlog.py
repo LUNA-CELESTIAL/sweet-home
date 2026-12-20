@@ -8,13 +8,10 @@ The house only renders. Two stages:
      the WORK channel with its frame sheet. Nothing reaches #vlog.
   2. screening: Luna checks identity and content, and writes a
      上映メモ (what is actually on screen) in the work channel.
-     The house then posts the video to #vlog and 2-3 sisters each
-     add a one-line impression.
-
-The sisters are the audience, not the makers. Their impressions are
-generated from Luna's screening memo + the intent (the local model
-is text-only for now; a vision path can slot in later). Impression
-differences between personas are the material.
+     The house then posts the video to #vlog. No sister comments
+     follow the screening (2026-12-20, るる決定): a fixed round of
+     impressions cast the sisters as judges and fragmented the
+     exchange into comment-and-done.
 
 A screened vlog joins the day's cycle like a share: it is recorded
 in the day's shares (so the living room may take it up) and an
@@ -30,9 +27,6 @@ from pathlib import Path
 import cycle
 import edit as edit_mod
 from experiment import extract_frame_sheet, extract_last_frame
-from generate import _persona_block
-from personas import PERSONAS
-from session import extract_line, is_broken_line
 
 DEFAULT_IMAGE = "deformer_luna.png"
 REQ_DIR = "vlog-requests"
@@ -97,7 +91,7 @@ def parse_memo(content: str) -> str | None:
 
 def split_memo_edit(memo: str) -> tuple[str, str | None]:
     """Split the 編集： line out of a screening memo. The memo body
-    (what the sisters and the diary cycle read) never carries the
+    (what the diary cycle reads) never carries the
     edit instruction; the edit text is stored separately."""
     body_lines: list[str] = []
     edit_text: str | None = None
@@ -412,29 +406,14 @@ def run_edit(out_dir: Path, poster) -> bool:
     return True
 
 
-def _impression(llm, member: dict, req: dict) -> str:
-    prompt = (
-        _persona_block(member)
-        + f"\n\nルナが監督した短い動画「{req['title']}」の上映を見たところです。"
-        + (f"\nテーマ: {req['theme']}" if req.get("theme") else "")
-        + (f"\n見どころ: {req['highlight']}" if req.get("highlight") else "")
-        + f"\n意図（何を見せたいか）: {req['intent']}"
-        + f"\n実際に映っていたこと（ルナの上映メモ）: {req['memo']}"
-        + "\n感想を、台詞ひとつ分だけ、「」で囲んで短く書いてください。"
-        + "作った側ではなく、見た側として受け取ってください。")
-    text = extract_line(llm.generate(prompt, member["id"]))
-    if is_broken_line(text):
-        text = extract_line(llm.generate(prompt, member["id"]))
-    return text
 
-
-def run_stage2(out_dir: Path, llm, poster, date, event_minutes: int) -> dict | None:
-    """Post the oldest edited vlog to #vlog with the sisters'
-    impressions, and join the day's cycle. The presentation is the
-    title plus the audience-facing テーマ / 見どころ; the 意図
-    stays the director's private note (material for impressions,
-    never part of the screening post). Returns the diary-pool
-    event, or None when nothing was ready."""
+def run_stage2(out_dir: Path, poster, date, event_minutes: int) -> dict | None:
+    """Post the oldest edited vlog to #vlog and join the day's
+    cycle. No sister comments follow (2026-12-20). The
+    presentation is the title plus the audience-facing テーマ /
+    見どころ; the 意図 stays the director's private note, never
+    part of the screening post. Returns the diary-pool event, or
+    None when nothing was ready."""
     ready = requests_by_state(out_dir, "edited")
     if not ready:
         return None
@@ -450,30 +429,17 @@ def run_stage2(out_dir: Path, llm, poster, date, event_minutes: int) -> dict | N
     if req.get("highlight"):
         lines.append(f"見どころ：{req['highlight']}")
     poster.post("vlog", "ルナ", "\n".join(lines), file_path=out_video)
-    pool = [p for p in PERSONAS if p["id"] != "luna"]
-    start = date.toordinal() % len(pool)
-    viewers = [pool[(start + i) % len(pool)] for i in range(3)]
-    impressions = []
-    for member in viewers:
-        line = _impression(llm, member, req)
-        if is_broken_line(line):
-            continue
-        poster.post("vlog", member["name"], line)
-        impressions.append({"member": member["name"], "text": line})
     req["state"] = "screened"
-    req["impressions"] = impressions
     _save(path, req)
-    print(f"vlog: stage 2 done '{req['title']}' — screened in #vlog "
-          f"with {len(impressions)} impressions", flush=True)
+    print(f"vlog: stage 2 done '{req['title']}' — screened in #vlog",
+          flush=True)
     cycle.append_share(out_dir, date.isoformat(), {
         "id": f"vlog-{path.stem}", "member": "ルナ", "text": req["memo"],
         "url": "", "topic": req["title"], "minutes": event_minutes,
         "theme": req.get("theme", ""), "highlight": req.get("highlight", "")})
     # The event's quote is read everywhere as the member's own
     # words (本人の言葉): the screening's member is Luna, so the
-    # quote is her memo's comment — never a sister's impression.
-    # An impression filed under Luna's name resurfaced the next
-    # day as her "own words" in the living room (2026-12-07).
+    # quote is her memo's comment.
     memo_lines = [ln for ln in req["memo"].splitlines() if ln.strip()]
     quote = ("\n".join(memo_lines[1:]).strip() if len(memo_lines) > 1
              else req["memo"])

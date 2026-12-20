@@ -2,9 +2,15 @@
 
 2026-12-21 is a maintenance day: morning duty only, everything
 else rests, and the Glimmer model trial is the one exception
-that may pass through the experiment lane. From 2026-12-22 the
-living room becomes one mochiyori (bring-and-share) sitting a
-day at 14:30 instead of three clusters.
+that may pass through the experiment lane. It is a day for
+thinking about the new shape of the day, not for starting it.
+
+The mochiyori (bring-and-share) living room is a candidate
+skeleton only (Ruru's correction, 2026-12-20 night): it must
+NOT start automatically on 2026-12-22. NEW_FORM_START stays
+None until Ruru and Luna settle the final form and a fresh
+implementation instruction sets it. Until then the house runs
+the current production shape.
 
 Two choices are deliberately left as switches, to be set by the
 2026-12-21 judgment with Ruru — implementation must not decide
@@ -20,7 +26,7 @@ them first:
 import datetime
 
 MAINTENANCE_DATE = datetime.date(2026, 12, 21)
-NEW_FORM_START = datetime.date(2026, 12, 22)
+NEW_FORM_START: datetime.date | None = None  # set only by a fresh decision
 MOCHIYORI_MINUTES = 14 * 60 + 30
 
 MOCHIYORI_MODEL: str | None = None
@@ -32,7 +38,7 @@ def is_maintenance(date: datetime.date) -> bool:
 
 
 def is_new_form(date: datetime.date) -> bool:
-    return date >= NEW_FORM_START
+    return NEW_FORM_START is not None and date >= NEW_FORM_START
 
 
 def job_minutes(date: datetime.date) -> tuple[int, ...]:

@@ -26,19 +26,24 @@ class StubDay:
 names = lambda d: [j.name for j in day_jobs(StubDay(d))]
 check("2026-12-21 maintenance: morning duty only (+close marker)",
       names(datetime.date(2026,12,21)) == ["morning duty", "maintenance close"])
-check("2026-12-22 new form: one mochiyori, no clusters, no solo/pair",
+check("2026-12-22 does NOT auto-start the new form",
+      names(datetime.date(2026,12,22)) ==
+      ["morning duty","living 1","living 2","living 3",
+       "evening duty","solo/pair","diary"])
+schedule.NEW_FORM_START = datetime.date(2026,12,22)
+check("new form starts only when the switch is set",
       names(datetime.date(2026,12,22)) ==
       ["morning duty", "mochiyori", "evening duty", "diary"])
-check("2026-12-23 stays new form (maintenance does not stick)",
-      names(datetime.date(2026,12,23)) ==
-      ["morning duty", "mochiyori", "evening duty", "diary"])
+schedule.NEW_FORM_START = None
 check("2026-12-20 keeps old shape",
       names(datetime.date(2026,12,20)) ==
       ["morning duty","living 1","living 2","living 3",
        "evening duty","solo/pair","diary"])
-check("mochiyori at 14:30",
+schedule.NEW_FORM_START = datetime.date(2026,12,22)
+check("mochiyori skeleton at 14:30 when enabled",
       [j.at for j in day_jobs(StubDay(datetime.date(2026,12,22)))
        if j.name == "mochiyori"] == [14*60+30])
+schedule.NEW_FORM_START = None
 
 check("leak: english deliberation refused",
       is_thinking_leak("We need to respond in Japanese. Let's craft 3 sentences."))

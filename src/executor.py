@@ -188,22 +188,45 @@ class Executor:
 
 
 def day_jobs(day, site_export_path=None) -> list[TimedJob]:
-    """The standard day shape. Living clusters spread across the day;
-    the diary closes it. Duty video rides inside the duty jobs
-    (heavy + protected); vlog jobs join here once vlog exists."""
+    """The day shape, by date (schedule.py, Ruru 2026-12-20):
+    2026-12-21 maintenance — morning duty only. From 2026-12-22
+    the living room is one mochiyori sitting at 14:30. Before
+    that, the three-cluster shape. Duty video rides inside the
+    duty jobs (heavy + protected)."""
+    import schedule as _sched
+    morning = TimedJob(9 * 60 + 30, "morning duty", day.morning,
+                       heavy=True, protected=True)
+    if _sched.is_maintenance(day.date):
+        # A closing marker keeps the executor offering free time
+        # all day, so the model-trial exception can actually run
+        # after the morning duty instead of the house sleeping
+        # to midnight.
+        return [morning,
+                TimedJob(21 * 60 + 30, "maintenance close",
+                         lambda: print("maintenance day: closing",
+                                       flush=True))]
+    evening = TimedJob(20 * 60, "evening duty", day.evening,
+                       heavy=True, protected=True)
+    diary = TimedJob(21 * 60 + 30, "diary",
+                     lambda: day.diary(site_export_path), retries=1)
+    if _sched.is_new_form(day.date):
+        jobs = [morning,
+                TimedJob(_sched.MOCHIYORI_MINUTES, "mochiyori",
+                         lambda: day.mochiyori()),
+                evening]
+        if _sched.SOLOPAIR_AFTER_TRIAL == "separate":
+            jobs.append(TimedJob(20 * 60 + 45, "solo/pair",
+                                 lambda: day.solo_pair()))
+        jobs.append(diary)
+        return jobs
     return [
-        TimedJob(9 * 60 + 30, "morning duty", day.morning, heavy=True, protected=True),
-        # The living room is a morning-to-midday thing (Ruru,
-        # 2026-11-26): three clusters by 14:30, and the evening
-        # belongs to other work — experiments, vlog screenings —
-        # in the free time before the evening duty.
+        morning,
         TimedJob(10 * 60 + 30, "living 1", lambda: day.living()),
         TimedJob(12 * 60 + 30, "living 2", lambda: day.living()),
         TimedJob(14 * 60 + 30, "living 3", lambda: day.living()),
-        TimedJob(20 * 60, "evening duty", day.evening, heavy=True, protected=True),
+        evening,
         # The solo/pair trial slot (2026-12-07..12-20, solopair.py):
         # in the window before the diary, inert outside the trial.
         TimedJob(20 * 60 + 45, "solo/pair", lambda: day.solo_pair()),
-        TimedJob(21 * 60 + 30, "diary", lambda: day.diary(site_export_path),
-                 retries=1),
+        diary,
     ]

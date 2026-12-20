@@ -109,9 +109,8 @@ client, calls = make_client(lambda m, img: ok_response())
 result = run_battery(REQ, client=client, production_model="house-27b",
                      fetch_image=lambda name: b"\x89PNG")
 check("battery: no abort on the happy path", result["abort"] is None)
-check("battery: order is trial x3, then production",
-      generated_models(calls) == ["trial-x", "trial-x", "trial-x",
-                                  "house-27b"])
+check("battery: order is trial tests, then production compare",
+      generated_models(calls) == ["trial-x"] * 8 + ["house-27b"])
 check("battery: every model unloaded, in order",
       unloaded_models(calls) == ["trial-x", "house-27b"])
 check("battery: the image test carried the image",

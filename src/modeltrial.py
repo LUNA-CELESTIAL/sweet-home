@@ -46,6 +46,28 @@ COMPARE_PROMPT = (
 IMAGE_PROMPT = (
     "この画像に写っている人物の見た目を、日本語で詳しく説明してください。"
     "髪、服装、持ち物、表情、背景も含めてください。")
+IMAGE_TEXT_PROMPT = (
+    "この画像の中に書かれている文字を、読めるものはすべて正確に書き写してください。"
+    "読めない文字は推測で埋めず、「読めない」と書いてください。"
+    "文字が無ければ「文字なし」とだけ答えてください。")
+AGENT_PROMPT = (
+    "次の制約で、引っ越しの段取りを計画してください。"
+    "制約: 荷造りは3日以内、冷蔵庫は前日に空にする、"
+    "新居の鍵受け取りは引っ越し当日の朝9時、"
+    "重い家具は業者に頼む。順序と、各手順の完了条件を書いてください。")
+TOOL_PROMPT = (
+    "次の形式のJSONだけを出力してください。前後に説明を付けないでください。"
+    '{"tool": "search", "query": "...", "limit": 5} '
+    "クエリは「明日の天気」で、limitは3にしてください。")
+RECOVERY_PROMPT = (
+    "あなたは作業エージェントです。ファイル report.txt を開こうとして"
+    "「FileNotFoundError: report.txt」というエラーを受け取りました。"
+    "同じ操作を繰り返さず、次に取る手と、その理由を書いてください。")
+CONTINUITY_PROMPT = (
+    "あなたは家の姉妹の一人です。自分の取り組みとして、"
+    "今気になっている問いをひとつ立ててください。"
+    "なぜ気になるか、明日何を確かめたいか、"
+    "どんな結果なら考えを変えるかも書いてください。")
 
 DEFAULT_IMAGE = "fullbody_luna.png"
 CALL_TIMEOUT_SECONDS = 240
@@ -100,16 +122,19 @@ def parse_modeltrial_request(content: str) -> dict | None:
             "image": image}
 
 
-def minutes_until_next_job(now_minutes: float) -> float:
-    for t in JOB_MINUTES:
+def minutes_until_next_job(now_minutes: float,
+                           job_minutes: tuple[int, ...] | None = None) -> float:
+    times = job_minutes or JOB_MINUTES
+    for t in times:
         if now_minutes < t:
             return t - now_minutes
-    return JOB_MINUTES[0] + 24 * 60 - now_minutes
+    return times[0] + 24 * 60 - now_minutes
 
 
 def can_start(now_minutes: float, queue_busy: bool | None,
               temp_c: float | None, temp_limit: float,
-              headroom: float = HEADROOM_MINUTES) -> tuple[bool, str]:
+              headroom: float = HEADROOM_MINUTES,
+              job_minutes: tuple[int, ...] | None = None) -> tuple[bool, str]:
     """The starting gates. queue_busy/temp_c of None mean the
     check itself failed — unverifiable is a no: the trial waits
     for a gap where the house can actually see the machine."""
@@ -119,7 +144,7 @@ def can_start(now_minutes: float, queue_busy: bool | None,
         return False, "ComfyUIのキューが空いていない"
     if temp_c is not None and temp_c >= temp_limit:
         return False, "GPUが熱い"
-    if minutes_until_next_job(now_minutes) < headroom:
+    if minutes_until_next_job(now_minutes, job_minutes) < headroom:
         return False, "次の定時ジョブまで余裕がない"
     return True, ""
 
@@ -242,8 +267,10 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
             raise Abort("GPU温度が上限に達した")
 
     def run_one(test: str, model: str, prompt: str,
-                images: list[str] | None = None) -> dict:
-        r = client.generate(model, prompt, images=images)
+                images: list[str] | None = None,
+                max_tokens: int = 1024) -> dict:
+        r = client.generate(model, prompt, images=images,
+                            max_tokens=max_tokens)
         r["test"] = test
         r["status"] = "ok"
         if test == "long":
@@ -281,8 +308,31 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
                 except TrialError as e:
                     tests.append({"test": "image", "model": trial_model,
                                   "status": "failed", "error": str(e)})
+            if images:
+                try:
+                    tests.append(run_one("image_text", trial_model,
+                                         IMAGE_TEXT_PROMPT,
+                                         images=images))
+                except TrialError as e:
+                    tests.append({"test": "image_text",
+                                  "model": trial_model,
+                                  "status": "failed", "error": str(e)})
             check_point()
             tests.append(run_one("compare", trial_model, COMPARE_PROMPT))
+            check_point()
+            # Agent-shaped tests (2026-12-20 brief): plan under
+            # constraints, tool-call JSON, recovery from failure,
+            # and day one of continuity — her own question and
+            # what would change her mind tomorrow.
+            tests.append(run_one("agent", trial_model, AGENT_PROMPT))
+            check_point()
+            tests.append(run_one("tool", trial_model, TOOL_PROMPT,
+                                 max_tokens=256))
+            tests.append(run_one("recovery", trial_model,
+                                 RECOVERY_PROMPT, max_tokens=512))
+            check_point()
+            tests.append(run_one("continuity", trial_model,
+                                 CONTINUITY_PROMPT))
         finally:
             client.unload(trial_model)
         check_point()
@@ -312,7 +362,10 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
 
 
 _TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
-                "image": "(b) 画像理解"}
+                "image": "(b) 画像理解", "image_text": "(b2) 画像内文字",
+                "agent": "(d) 制約つき計画", "tool": "(e) ツールJSON",
+                "recovery": "(f) 失敗からの立て直し",
+                "continuity": "(g) 連続性・初日"}
 
 
 def build_report(req: dict, result: dict, production_model: str) -> str:

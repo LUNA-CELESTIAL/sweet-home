@@ -302,6 +302,10 @@ def main():
             # (solopair.MODEL, Ruru's decision 2026-12-08); the
             # client is only ever used by that one slot.
             slot_llm = OllamaClient(llm.base_url, solopair.MODEL)
+            import schedule as _sched
+            mochiyori_llm = (OllamaClient(llm.base_url,
+                                          _sched.MOCHIYORI_MODEL)
+                             if _sched.MOCHIYORI_MODEL else None)
             day = Day(llm, poster, today,
                       fetch_today(cfg.get("WEATHER_AREA_CODE", "130000")),
                       seed, [],
@@ -316,7 +320,8 @@ def main():
                       ledger_loader=lambda: _cycle.load_ledger(
                           ROOT / "out", today),
                       duty_prompt_loader=lambda d, s: _dutyprompt.load_prompt(
-                          ROOT / "out", d, s))
+                          ROOT / "out", d, s),
+                      mochiyori_llm=mochiyori_llm)
             executor = Executor(now_minutes, lambda m: time.sleep(m * 60),
                                 temp_c, float(cfg.get("GPU_TEMP_LIMIT_C", "85")),
                                 heavy_cooldown_minutes=float(
@@ -362,11 +367,19 @@ def main():
                     "temp_c": temp_c,
                     "temp_limit": float(cfg.get("GPU_TEMP_LIMIT_C", "85")),
                     "now_minutes": now_minutes,
+                    "date": today,
                 }
                 if run_pending(ROOT / "out", video, poster,
                                trial_ctx=trial_ctx):
                     idle_state["last"] = "ran"
                     return True
+                if _sched.is_maintenance(today):
+                    # Maintenance day (2026-12-21): the experiment
+                    # lane above (model trial) is the one exception;
+                    # vlog renders and screenings rest.
+                    note("maintenance",
+                         "free time: maintenance day — vlog resting")
+                    return False
                 import vlog as _vlog
                 if _vlog.run_stage1(ROOT / "out", video, poster):
                     idle_state["last"] = "ran"

@@ -10,7 +10,7 @@ structure itself.
 import datetime
 
 from diary import block_of
-from llm import PROSE_MAX_TOKENS
+from llm import PROSE_MAX_TOKENS, is_thinking_leak
 from personas import by_id
 from session import extract_line, is_broken_line
 
@@ -157,18 +157,37 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
     the structure, computed from the record."""
     llm_down = False
 
-    def gen(prompt: str) -> str | None:
+    def gen(prompt: str, gate: bool = True) -> str | None:
+        # Pre-post gate (2026-12-20): a generation that hit the
+        # cap or leaked its thinking is never posted. One short
+        # retry; still broken means the record paragraph stands
+        # in — a plain true floor, never a repeated broken post.
         nonlocal llm_down
         if llm_down:
             return None
-        try:
-            return llm.generate(prompt, writer["id"],
-                                max_tokens=PROSE_MAX_TOKENS)
-        except Exception as e:
-            print(f"diary: generation failed ({e!r}); tonight's diary "
-                  "falls back to the record", flush=True)
-            llm_down = True
-            return None
+        for attempt in range(2):
+            try:
+                text = llm.generate(
+                    prompt if attempt == 0 else
+                    prompt + "\n本文だけを、短く書いてください。"
+                             "考えている過程は書かないでください。",
+                    writer["id"],
+                    max_tokens=PROSE_MAX_TOKENS if attempt == 0 else 1024)
+            except Exception as e:
+                print(f"diary: generation failed ({e!r}); tonight's diary "
+                      "falls back to the record", flush=True)
+                llm_down = True
+                return None
+            if getattr(llm, "last_hit_cap", False) or \
+                    (gate and is_thinking_leak(text)):
+                print("diary: generation refused by the pre-post gate "
+                      f"(cap={getattr(llm, 'last_hit_cap', False)}, "
+                      f"leak={is_thinking_leak(text)}); "
+                      + ("retrying short" if attempt == 0
+                         else "falling back to the record"), flush=True)
+                continue
+            return text
+        return None
 
     by_block: dict[str, list[dict]] = {}
     for ev in events:
@@ -217,13 +236,17 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
         + "\n材料 (今日の出来事):\n" + materials
         + "\n紹介文は、材料にある今日の出来事から書いてください。"
         + "\n次の形式だけで答えてください:\nTITLE: (題を1行)\nEXCERPT: (紹介文を2文まで)")
-    meta_raw = gen(meta_prompt) or ""
+    meta_raw = gen(meta_prompt, gate=False) or ""
     title, excerpt = "", ""
     for ln in meta_raw.splitlines():
         if ln.startswith("TITLE:"):
             title = ln[6:].strip()
         elif ln.startswith("EXCERPT:"):
             excerpt = ln[8:].strip()
+    if is_thinking_leak(title):
+        title = ""
+    if is_thinking_leak(excerpt):
+        excerpt = ""
     if not title:
         title = "ある一日"
     if not excerpt:
@@ -234,7 +257,7 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
         the same breaker so a down model is not waited on again."""
 
         def generate(self, prompt: str, speaker_id: str = "", **kwargs) -> str:
-            r = gen(prompt)
+            r = gen(prompt, gate=False)
             if r is None:
                 raise TimeoutError("model is down for tonight's diary")
             return r

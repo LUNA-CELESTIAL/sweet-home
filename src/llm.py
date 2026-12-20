@@ -22,7 +22,7 @@ import urllib.request
 # the visible text: one line, one short mood word, diary prose.
 LINE_MAX_TOKENS = 1024
 MOOD_MAX_TOKENS = 512
-PROSE_MAX_TOKENS = 3072
+PROSE_MAX_TOKENS = 1536  # was 3072; diary sections hit it repeatedly 2026-12-20
 
 
 def clean_response(text: str) -> str:
@@ -39,12 +39,38 @@ def clean_response(text: str) -> str:
     return text.strip()
 
 
+_LEAK_MARKERS = (
+    "Constraints:", "We need", "Let's", "Let me", "This is",
+    "Need maybe", "Could be", "first person", "sentence",
+    "あなたは", "見出しや箇条書きは書かず", "本文だけを出してください",
+    "書き手としての一人称で", "材料 (", "材料（",
+)
+
+
+def is_thinking_leak(text: str) -> bool:
+    """Reasoning that reached the surface as prose (2026-12-20
+    diary: English deliberation posted as the diary itself).
+    Japanese diary prose carries almost no ASCII letters; a
+    deliberation carries markers and long English runs. Either
+    signal alone is enough to refuse the generation."""
+    if not text:
+        return True
+    if any(m in text for m in _LEAK_MARKERS):
+        return True
+    chars = [c for c in text if not c.isspace()]
+    if not chars:
+        return True
+    ascii_letters = sum(1 for c in chars if c.isascii() and c.isalpha())
+    return ascii_letters / len(chars) > 0.25
+
+
 class FakeLLM:
     """Scripted client for offline tests: replies keyed by speaker id."""
 
     def __init__(self, script: dict[str, list[str]]):
         self.script = {k: list(v) for k, v in script.items()}
         self.prompts: list[str] = []
+        self.last_hit_cap = False
 
     def generate(self, prompt: str, speaker_id: str,
                  max_tokens: int = LINE_MAX_TOKENS) -> str:
@@ -58,6 +84,7 @@ class OllamaClient:
             raise ValueError("OLLAMA_MODEL is unset or still a placeholder")
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.last_hit_cap = False
 
     def generate(self, prompt: str, speaker_id: str = "",
                  max_tokens: int = LINE_MAX_TOKENS) -> str:
@@ -79,7 +106,8 @@ class OllamaClient:
             try:
                 with urllib.request.urlopen(req, timeout=300) as res:
                     data = json.loads(res.read())
-                if data.get("done_reason") == "length":
+                self.last_hit_cap = data.get("done_reason") == "length"
+                if self.last_hit_cap:
                     print(f"llm: generation hit the {max_tokens}-token "
                           f"cap (speaker={speaker_id or '?'})", flush=True)
                 return clean_response(data["response"])

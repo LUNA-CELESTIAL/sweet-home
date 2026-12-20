@@ -515,9 +515,18 @@ def _gate(trial_ctx, headroom: float) -> tuple[bool, str]:
             temp = trial_ctx["temp_c"]()
         except Exception:
             temp = None
+    job_minutes = None
+    if trial_ctx.get("date") is not None:
+        import schedule as _sched
+        job_minutes = _sched.job_minutes(trial_ctx["date"])
+        if _sched.is_maintenance(trial_ctx["date"]):
+            # The closing marker is not a real job; the trial may
+            # use the whole maintenance day after the morning duty.
+            job_minutes = (9 * 60 + 30, 21 * 60 + 30)
     return modeltrial.can_start(
         trial_ctx["now_minutes"](), queue_busy, temp,
-        trial_ctx.get("temp_limit", 85.0), headroom=headroom)
+        trial_ctx.get("temp_limit", 85.0), headroom=headroom,
+        job_minutes=job_minutes)
 
 
 def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,

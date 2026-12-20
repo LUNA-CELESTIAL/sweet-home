@@ -64,7 +64,8 @@ def plan_for(date: datetime.date, evening_duty_id: str,
     back to a solo by the duty sister — a topic is never invented
     to force a pair. Outside the trial window: None.
     """
-    if not in_trial(date):
+    import schedule as _sched
+    if not in_trial(date) and _sched.SOLOPAIR_AFTER_TRIAL != "separate":
         return None
     day_index = (date - TRIAL_START).days
     duty = by_id(evening_duty_id)

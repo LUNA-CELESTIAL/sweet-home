@@ -64,7 +64,7 @@ class Day:
                  line_gap_minutes=None, sleeper=None, llm_release=None,
                  share_seed_loader=None, related_seed: dict | None = None,
                  topic_seed_loader=None, ledger_loader=None,
-                 solopair_llm=None, duty_prompt_loader=None):
+                 solopair_llm=None, duty_prompt_loader=None, mochiyori_llm=None):
         self.llm = llm
         self.poster = poster
         self.date = date
@@ -137,6 +137,10 @@ class Day:
         # The solo/pair trial slot may run on its own model client
         # (solopair.MODEL); every other part uses self.llm.
         self.solopair_llm = solopair_llm
+        # The mochiyori sitting may run on its own model client
+        # (schedule.MOCHIYORI_MODEL, set by the 2026-12-21
+        # judgment; None = the house model, current production).
+        self.mochiyori_llm = mochiyori_llm
         self.result: dict = {}
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -372,6 +376,70 @@ class Day:
                 "topic": seed["topic"], "quote": closing["text"], "open": True})
         self._release()
 
+    def mochiyori(self):
+        """The new living room (from 2026-12-22): one sitting a
+        day, the anchor brings her own time, two respond, the
+        anchor receives what changed (mochiyori.py). The closing
+        line joins the day's events and the ledger, so the change
+        — not the log — reaches tomorrow."""
+        import mochiyori as _m
+        seed = self._solopair_seed()
+        if not seed:
+            return
+        anchor = _m.anchor_for(self.date)
+        llm = self.mochiyori_llm or self.llm
+        header = f"―― 持ち寄り：{anchor['name']} ――"
+        about = seed.get("about") or cycle.about_for_seed(seed)
+        if about:
+            header += f"\n{about}"
+        quiet = _m.ask_pass(llm, anchor, seed)
+        self.poster.post("living", "リビング", header)
+        if quiet is not None:
+            self.poster.post("living", anchor["name"], quiet)
+            self.record({"minutes": _m.SLOT_MINUTES,
+                         "member": anchor["name"],
+                         "topic": seed["topic"], "quote": quiet})
+            self.result["mochiyori"] = {"anchor": anchor["id"],
+                                        "quiet": True}
+            self._release_mochiyori()
+            return
+        posted = {"n": 0}
+
+        def on_line(t):
+            if posted["n"] > 0 and self.line_gap_minutes and self.sleeper:
+                self.sleeper(self.line_gap_minutes())
+            posted["n"] += 1
+            self.poster.post("living", t["name"], t["text"])
+
+        transcript = _m.run_mochiyori(seed, self.date, llm, on_line=on_line)
+        if transcript:
+            closing = transcript[-1]
+            self.record({"minutes": _m.SLOT_MINUTES,
+                         "member": anchor["name"],
+                         "topic": seed["topic"],
+                         "quote": closing["text"], "open": True})
+            # The remaining question rides the ledger to tomorrow,
+            # in the anchor's own closing words.
+            cycle.update_ledger(
+                self.out_dir, self.date,
+                [{"topic": seed["topic"],
+                  "sourceMember": anchor["name"],
+                  "quote": closing["text"],
+                  "note": "持ち寄りの締めで受け取った変化と、残った問い"}],
+                set(), None)
+        self.result["mochiyori"] = {"anchor": anchor["id"],
+                                    "quiet": False,
+                                    "lines": len(transcript)}
+        self._release_mochiyori()
+
+    def _release_mochiyori(self):
+        self._release()
+        if self.mochiyori_llm is not None:
+            try:
+                self.mochiyori_llm.release()
+            except Exception:
+                pass
+
     def evening(self):
         member = duty_member(self.date, "evening")
         prompt = self._duty_prompt("evening")
@@ -415,8 +483,10 @@ class Day:
         event pool. Inert outside the trial window. The living
         room's own clusters are untouched — this is an addition,
         and its thread returns to the room through the ledger."""
+        import schedule as _sched
         import solopair as _sp
-        if not _sp.in_trial(self.date):
+        if not _sp.in_trial(self.date) \
+                and _sched.SOLOPAIR_AFTER_TRIAL != "separate":
             return
         duty = duty_member(self.date, "evening")
         entries: list[dict] = []
@@ -483,6 +553,11 @@ class Day:
 
     def diary(self, site_export_path: Path | None = None):
         writer = writer_for(self.date)
+        cached = getattr(self, "_diary_cache", None)
+        if cached is not None:
+            meta, md, structure = cached
+            return self._post_diary(writer, meta, md, structure,
+                                    site_export_path)
         consumed = {(s or {}).get("topic") for s in
                     (self.seed, self._living_seed, self.related_seed)}
         consumed.discard(None)
@@ -493,6 +568,12 @@ class Day:
         meta, md = diary_prose(self.llm, writer, self.date, self.events, structure,
                                yesterday_seed=self.seed)
         self._release()
+        self._diary_cache = (meta, md, structure)
+        return self._post_diary(writer, meta, md, structure,
+                                site_export_path)
+
+    def _post_diary(self, writer, meta, md, structure,
+                    site_export_path=None):
         thread = meta.get("thread") or {}
         # The Discord post carries the diary itself — the sections
         # written from the day's events and words — not only the
@@ -504,15 +585,37 @@ class Day:
             diary_post += (f"\n\n―― いまの話 ――\n前提: {thread['premise']}"
                            f"\n今日の進み: {thread['progress']}"
                            f"\n残っている問い: {thread['question']}")
-        if len(diary_post) > 1950:  # too long for one Discord message
-            # Split at section boundaries and post the diary whole,
-            # in order — never cut it (2026-12-08/09: truncating at
-            # 1900 chars silently dropped the closing sections, the
-            # signature and the thread on rich days).
-            for chunk in split_post(diary_post):
-                self.poster.post("diary", writer["name"], chunk)
-        else:
-            self.poster.post("diary", writer["name"], diary_post)
+        # Idempotent posting (2026-12-20): the generated diary is
+        # saved before the first chunk goes out, and each posted
+        # chunk is marked. A 429 mid-post retries only the
+        # remaining chunks of the SAME text — never a regeneration,
+        # never a double post.
+        from llm import is_thinking_leak
+        if is_thinking_leak(diary_post):
+            # Still broken after the gate: tonight is a gap, said
+            # out loud in the work channel, never filled by force.
+            self.poster.post(
+                "work", "ルナ",
+                "今日の日記は、生成が壊れていたので出していないよ。"
+                "欠けとして記録してね。")
+            raise RuntimeError("diary generation broken (thinking leak)")
+        chunks = split_post(diary_post) if len(diary_post) > 1950 \
+            else [diary_post]
+        post_state_path = (self.out_dir
+                           / f"diary-posted-{self.date.isoformat()}.json")
+        posted_chunks = 0
+        try:
+            saved = json.loads(post_state_path.read_text(encoding="utf-8"))
+            if saved.get("text") == diary_post:
+                posted_chunks = int(saved.get("posted", 0))
+        except Exception:
+            pass
+        for chunk in chunks[posted_chunks:]:
+            self.poster.post("diary", writer["name"], chunk)
+            posted_chunks += 1
+            post_state_path.write_text(json.dumps(
+                {"text": diary_post, "posted": posted_chunks},
+                ensure_ascii=False), encoding="utf-8")
         self.result["diary"] = meta
         (self.out_dir / f"diary-{self.date.isoformat()}.md").write_text(md, encoding="utf-8")
         (self.out_dir / f"diary-{self.date.isoformat()}.json").write_text(

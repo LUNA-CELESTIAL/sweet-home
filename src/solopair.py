@@ -29,6 +29,7 @@ keeps the house model.
 
 import datetime
 
+from llm import MOOD_MAX_TOKENS
 from personas import PERSONAS, by_id
 from session import build_packet, extract_line, is_broken_line
 
@@ -110,7 +111,8 @@ def ask_mood(llm, member: dict, seed: dict, kind: str) -> str | None:
     unreadable answer counts as talking (the slot is an offer,
     and a garbled refusal must not be read as one) — but a clear
     quiet word always wins."""
-    raw = llm.generate(mood_prompt(member, seed, kind), member["id"])
+    raw = llm.generate(mood_prompt(member, seed, kind), member["id"],
+                       max_tokens=MOOD_MAX_TOKENS)
     line = extract_line(raw)
     if is_broken_line(line):
         return None

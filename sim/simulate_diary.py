@@ -106,7 +106,7 @@ def main():
             self.fail_after = fail_after
             self.calls = 0
 
-        def generate(self, prompt: str, speaker_id: str = "") -> str:
+        def generate(self, prompt: str, speaker_id: str = "", **kwargs) -> str:
             self.calls += 1
             if self.calls > self.fail_after:
                 raise TimeoutError("timed out")

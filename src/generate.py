@@ -10,6 +10,7 @@ structure itself.
 import datetime
 
 from diary import block_of
+from llm import PROSE_MAX_TOKENS
 from personas import by_id
 from session import extract_line, is_broken_line
 
@@ -161,7 +162,8 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
         if llm_down:
             return None
         try:
-            return llm.generate(prompt, writer["id"])
+            return llm.generate(prompt, writer["id"],
+                                max_tokens=PROSE_MAX_TOKENS)
         except Exception as e:
             print(f"diary: generation failed ({e!r}); tonight's diary "
                   "falls back to the record", flush=True)
@@ -231,7 +233,7 @@ def diary_prose(llm, writer: dict, date: datetime.date, events: list[dict],
         """thread_summary calls the client itself; route it through
         the same breaker so a down model is not waited on again."""
 
-        def generate(self, prompt: str, speaker_id: str = "") -> str:
+        def generate(self, prompt: str, speaker_id: str = "", **kwargs) -> str:
             r = gen(prompt)
             if r is None:
                 raise TimeoutError("model is down for tonight's diary")

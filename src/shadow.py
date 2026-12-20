@@ -35,7 +35,7 @@ import re
 import time
 from pathlib import Path
 
-from llm import clean_response
+from llm import LINE_MAX_TOKENS, clean_response
 from modeltrial import (Abort, TrialClient, TrialError, TrialTimeout,
                         valid_model_name)
 
@@ -96,8 +96,10 @@ class ShadowLLM:
         self.think = think
         self.calls: list[dict] = []
 
-    def generate(self, prompt: str, speaker_id: str = "") -> str:
-        r = self.client.generate(self.model, prompt, think=self.think)
+    def generate(self, prompt: str, speaker_id: str = "",
+                 max_tokens: int = LINE_MAX_TOKENS) -> str:
+        r = self.client.generate(self.model, prompt, think=self.think,
+                                 max_tokens=max_tokens)
         raw = r["text"]
         cleaned = clean_response(raw)
         self.calls.append({

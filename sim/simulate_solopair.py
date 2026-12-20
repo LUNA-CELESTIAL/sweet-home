@@ -40,7 +40,7 @@ class ScriptLLM:
         self.mood = mood
         self.n = 0
 
-    def generate(self, prompt: str, speaker_id: str = "") -> str:
+    def generate(self, prompt: str, speaker_id: str = "", **kwargs) -> str:
         if "静かにしていたい日なら" in prompt:
             return self.mood
         self.n += 1
@@ -132,7 +132,7 @@ print("ok: talked solo posts header + 3 lines and records the event")
 
 # --- the slot runs on its own model client (2026-12-08) ---------------------
 class ExplodingLLM:
-    def generate(self, prompt: str, speaker_id: str = "") -> str:
+    def generate(self, prompt: str, speaker_id: str = "", **kwargs) -> str:
         raise AssertionError("the house model must not be used by the slot")
 
 

@@ -14,6 +14,16 @@ import time
 import urllib.error
 import urllib.request
 
+# Generation caps (2026-12-20): a living-room line once ran to
+# 4,586 tokens without reaching a stop, and the job died on the
+# client's 300-second timeout. Every call now carries num_predict
+# so a runaway stops at the cap instead of the timeout. Thinking
+# tokens count toward the cap, so the numbers leave headroom over
+# the visible text: one line, one short mood word, diary prose.
+LINE_MAX_TOKENS = 1024
+MOOD_MAX_TOKENS = 512
+PROSE_MAX_TOKENS = 3072
+
 
 def clean_response(text: str) -> str:
     """Remove a thinking model's reasoning from a response before
@@ -36,7 +46,8 @@ class FakeLLM:
         self.script = {k: list(v) for k, v in script.items()}
         self.prompts: list[str] = []
 
-    def generate(self, prompt: str, speaker_id: str) -> str:
+    def generate(self, prompt: str, speaker_id: str,
+                 max_tokens: int = LINE_MAX_TOKENS) -> str:
         self.prompts.append(prompt)
         return self.script[speaker_id].pop(0)
 
@@ -48,8 +59,12 @@ class OllamaClient:
         self.base_url = base_url.rstrip("/")
         self.model = model
 
-    def generate(self, prompt: str, speaker_id: str = "") -> str:
-        body = json.dumps({"model": self.model, "prompt": prompt, "stream": False}).encode()
+    def generate(self, prompt: str, speaker_id: str = "",
+                 max_tokens: int = LINE_MAX_TOKENS) -> str:
+        body = json.dumps({
+            "model": self.model, "prompt": prompt, "stream": False,
+            "options": {"num_predict": max_tokens},
+        }).encode()
         # One retry on a transient stall (2026-11-29): a single
         # 300-second timeout used to be fatal to whatever job
         # called us — the 2026-11-28 diary died this way. A wedged
@@ -63,7 +78,11 @@ class OllamaClient:
             )
             try:
                 with urllib.request.urlopen(req, timeout=300) as res:
-                    return clean_response(json.loads(res.read())["response"])
+                    data = json.loads(res.read())
+                if data.get("done_reason") == "length":
+                    print(f"llm: generation hit the {max_tokens}-token "
+                          f"cap (speaker={speaker_id or '?'})", flush=True)
+                return clean_response(data["response"])
             except (TimeoutError, urllib.error.URLError, OSError) as exc:
                 last_exc = exc
                 if attempt == 0:

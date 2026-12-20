@@ -180,8 +180,11 @@ class TrialClient:
     def generate(self, model: str, prompt: str,
                  images: list[str] | None = None,
                  timeout: float = CALL_TIMEOUT_SECONDS,
-                 think: bool | None = None) -> dict:
+                 think: bool | None = None,
+                 max_tokens: int | None = None) -> dict:
         body = {"model": model, "prompt": prompt, "stream": False}
+        if max_tokens is not None:
+            body["options"] = {"num_predict": max_tokens}
         if images:
             body["images"] = images
         if think is not None:

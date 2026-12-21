@@ -112,7 +112,7 @@ def parse_modeltrial_request(content: str) -> dict | None:
     note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     model = ""
     image = DEFAULT_IMAGE
-    single_line = False
+    single = ""
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("モデル"):
@@ -122,15 +122,16 @@ def parse_modeltrial_request(content: str) -> dict | None:
             image = re.split(r"[:：]", s, maxsplit=1)[-1].strip() or image
             continue
         if s.startswith("単発"):
-            # One short line at a raised cap, nothing else
-            # (2026-12-21: does Glimmer reach the body at 4096,
-            # and how much thinking does it spend getting there?)
-            single_line = True
+            # One test at a raised cap, nothing else (2026-12-21:
+            # Glimmer spends ~1270 thinking tokens before a body,
+            # so each capability is measured alone at 4096, with
+            # cooling room between runs).
+            single = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
     if not valid_model_name(model):
         return None
     return {"kind": "modeltrial", "note": note, "model": model.strip(),
-            "image": image, "single_line": single_line}
+            "image": image, "single": single}
 
 
 def minutes_until_next_job(now_minutes: float,
@@ -345,12 +346,23 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
     # stops there. An image test the model cannot take (or an
     # image that cannot be fetched) is a recorded gap, not a
     # stop: the text results stand.
-    if req.get("single_line"):
+    if req.get("single"):
+        kind = req["single"]
+        prompts = {"台詞4096": ("chat_line4096", LINE_PROMPT, None),
+                   "長文4096": ("chat_long4096", LONG_PROMPT, None),
+                   "計画4096": ("chat_agent4096", AGENT_PROMPT, None),
+                   "比較4096": ("chat_compare4096", COMPARE_PROMPT, None)}
+        test_name, prompt, _ = prompts.get(
+            kind, ("chat_line4096", LINE_PROMPT, None))
         try:
-            r = client.generate_chat(trial_model, LINE_PROMPT,
+            r = client.generate_chat(trial_model, prompt,
                                      max_tokens=4096, think=False)
-            r["test"] = "chat_line4096"
+            r["test"] = test_name
             r["status"] = "ok"
+            if test_name == "chat_long4096":
+                r["replacement_chars"] = r["text"].count("�")
+                r["jp_ratio"] = _jp_ratio(
+                    r["text"].split("\n[thinking")[0])
             tests.append(r)
         except TrialTimeout as e:
             abort = f"試運転モデルが詰まった: {e}"
@@ -448,6 +460,9 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
 _TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
                 "chat_compare": "(c2) 比較質問・chat形式",
                 "chat_line4096": "(h) 短い台詞1行・上限4096・chat形式",
+                "chat_long4096": "(a2) 長文日本語・上限4096・chat形式",
+                "chat_agent4096": "(d2) 制約つき計画・上限4096・chat形式",
+                "chat_compare4096": "(c3) 比較質問・上限4096・chat形式",
                 "image": "(b) 画像理解", "image_text": "(b2) 画像内文字",
                 "agent": "(d) 制約つき計画", "tool": "(e) ツールJSON",
                 "recovery": "(f) 失敗からの立て直し",

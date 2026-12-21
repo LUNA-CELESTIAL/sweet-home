@@ -80,6 +80,14 @@ experiment, never beside the house's own renders:
     台詞：<the line the wav speaks>
     尺：<seconds>
     (wav attached to the message)
+
+An eighth kind generates a voice line house-side through the
+host Irodori service (2026-12-21) and posts the wav back to the
+work channel — the workshop door for voice checks:
+
+    声実験：<what to check>
+    対象：<member id or name>
+    台詞：<the line to speak>
 """
 
 import json
@@ -261,6 +269,32 @@ def parse_audio_request(content: str) -> dict | None:
     return req
 
 
+def parse_voice_request(content: str) -> dict | None:
+    text = content.strip()
+    if not text.startswith("声実験"):
+        return None
+    lines = text.splitlines()
+    note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
+    req = {"kind": "voice", "note": note, "member": "luna", "line": ""}
+    for ln in lines[1:]:
+        t = ln.strip()
+        if t.startswith("対象"):
+            req["member"] = re.split(r"[:：]", t, maxsplit=1)[-1].strip() or "luna"
+        elif t.startswith("台詞"):
+            req["line"] = re.split(r"[:：]", t, maxsplit=1)[-1].strip()
+    if not req["line"]:
+        return None
+    try:
+        from personas import PERSONAS
+        for member in PERSONAS:
+            if req["member"] in (member["id"], member["name"]):
+                req["member"] = member["id"]
+                break
+    except Exception:
+        pass
+    return req
+
+
 def download_attachment(url: str, dest: Path) -> Path:
     """Fetch a Discord attachment (the audio experiment's wav).
     The CDN wants a browser-like User-Agent."""
@@ -366,7 +400,8 @@ class ExperimentWatcher:
                 self._post("リビング開始を受け取ったよ。"
                            "プレビューを作業場に出すね。")
                 continue
-            req = parse_audio_request(msg.get("content", "")) or \
+            req = parse_voice_request(msg.get("content", "")) or \
+                parse_audio_request(msg.get("content", "")) or \
                 parse_request(msg.get("content", "")) or \
                 parse_pixel_request(msg.get("content", "")) or \
                 parse_costume_request(msg.get("content", "")) or \
@@ -489,6 +524,8 @@ def run_pending(out_dir: Path, video, poster, trial_ctx=None) -> bool:
             return _run_costume(req_path, req, out_dir, video, poster)
         if req.get("kind") == "audio":
             return _run_audio(req_path, req, out_dir, video, poster)
+        if req.get("kind") == "voice":
+            return _run_voice(req_path, req, out_dir, poster)
         print(f"experiment: starting '{req['note']}'", flush=True)
         out_video = out_dir / "experiments" / f"{req_path.stem}.mp4"
         try:
@@ -513,6 +550,26 @@ def run_pending(out_dir: Path, video, poster, trial_ctx=None) -> bool:
         (req_path.parent / f"{req_path.stem}.done").touch()
         return True
     return False
+
+
+def _run_voice(req_path, req, out_dir, poster) -> bool:
+    import voicesupply as _vs
+    out_wav = out_dir / "experiments" / f"{req_path.stem}-voice.wav"
+    try:
+        made = _vs.generate_voice(req["member"], req["line"], out_wav)
+        if made is None:
+            poster.post("work", "実験",
+                        f"声実験ができなかったよ（{req['member']}）。"
+                        "Irodoriサービスか参照音声、F0検品のどれかで止まったみたい。")
+        else:
+            poster.post("work", "実験",
+                        f"声実験の結果だよ。\n確認したいこと: {req['note']}\n"
+                        f"対象: {req['member']}\n台詞: {req['line']}",
+                        file_path=made)
+    except Exception as e:
+        poster.post("work", "実験", f"声実験が失敗したよ: {e}")
+    (req_path.parent / f"{req_path.stem}.done").touch()
+    return True
 
 
 def _gate(trial_ctx, headroom: float) -> tuple[bool, str]:

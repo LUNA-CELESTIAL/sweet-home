@@ -324,8 +324,9 @@ def main():
             mochiyori_llm = (
                 FallbackClient(
                     OllamaClient(llm.base_url, _sched.MOCHIYORI_MODEL,
-                                 think=False),
-                    OllamaClient(llm.base_url, solopair.MODEL))
+                                 think=False, chat=True),
+                    OllamaClient(llm.base_url, solopair.MODEL),
+                    primary_min_tokens=2048)
                 if _sched.MOCHIYORI_MODEL else None)
             day = Day(llm, poster, today,
                       fetch_today(cfg.get("WEATHER_AREA_CODE", "130000")),

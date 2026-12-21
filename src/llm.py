@@ -88,20 +88,31 @@ class FakeLLM:
 
 class OllamaClient:
     def __init__(self, base_url: str, model: str,
-                 think: bool | None = None):
+                 think: bool | None = None, chat: bool = False):
         if not model or model.startswith("（"):
             raise ValueError("OLLAMA_MODEL is unset or still a placeholder")
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.think = think
+        # Chat endpoint (2026-12-21): Glimmer separates thinking
+        # from content there; /api/generate returned the to=self
+        # channel as the response. Only the slot primary uses it.
+        self.chat = chat
         self.last_hit_cap = False
 
     def generate(self, prompt: str, speaker_id: str = "",
                  max_tokens: int = LINE_MAX_TOKENS) -> str:
-        payload = {
-            "model": self.model, "prompt": prompt, "stream": False,
-            "options": {"num_predict": max_tokens},
-        }
+        if self.chat:
+            payload = {
+                "model": self.model, "stream": False,
+                "messages": [{"role": "user", "content": prompt}],
+                "options": {"num_predict": max_tokens},
+            }
+        else:
+            payload = {
+                "model": self.model, "prompt": prompt, "stream": False,
+                "options": {"num_predict": max_tokens},
+            }
         if self.think is not None:
             payload["think"] = self.think
         body = json.dumps(payload).encode()
@@ -112,8 +123,9 @@ class OllamaClient:
         # a row are a real outage and may raise to the caller.
         last_exc: Exception | None = None
         for attempt in range(2):
+            endpoint = "/api/chat" if self.chat else "/api/generate"
             req = urllib.request.Request(
-                f"{self.base_url}/api/generate", data=body,
+                f"{self.base_url}{endpoint}", data=body,
                 headers={"Content-Type": "application/json"},
             )
             try:
@@ -123,7 +135,11 @@ class OllamaClient:
                 if self.last_hit_cap:
                     print(f"llm: generation hit the {max_tokens}-token "
                           f"cap (speaker={speaker_id or '?'})", flush=True)
-                return clean_response(data["response"])
+                if self.chat:
+                    text = (data.get("message") or {}).get("content") or ""
+                else:
+                    text = data["response"]
+                return clean_response(text)
             except (TimeoutError, urllib.error.URLError, OSError) as exc:
                 last_exc = exc
                 if attempt == 0:
@@ -157,21 +173,28 @@ class FallbackClient:
     Japanese ratio 0.258) — a leaked answer falls back instead
     of reaching the living room."""
 
-    def __init__(self, primary, fallback):
+    def __init__(self, primary, fallback,
+                 primary_min_tokens: int = 0):
         self.primary = primary
         self.fallback = fallback
+        # Glimmer spends ~1270 thinking tokens before a one-line
+        # body (2026-12-21 single-line trial: 1291 total), so the
+        # 1024 line cap starved it to an empty body every time.
+        self.primary_min_tokens = primary_min_tokens
         self.last_hit_cap = False
         self.used_fallback = False
 
     def generate(self, prompt: str, speaker_id: str = "",
                  max_tokens: int = LINE_MAX_TOKENS) -> str:
         try:
-            text = self.primary.generate(prompt, speaker_id,
-                                         max_tokens=max_tokens)
+            text = self.primary.generate(
+                prompt, speaker_id,
+                max_tokens=max(max_tokens, self.primary_min_tokens))
             self.last_hit_cap = getattr(self.primary,
                                         "last_hit_cap", False)
-            if is_thinking_leak(text):
-                raise ValueError("primary model leaked thinking")
+            if not text.strip() or is_thinking_leak(text):
+                raise ValueError("primary model leaked thinking "
+                                 "or returned no body")
             return text
         except Exception as e:
             print(f"llm: primary model failed ({e!r}); "

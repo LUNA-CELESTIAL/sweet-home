@@ -63,6 +63,10 @@ RECOVERY_PROMPT = (
     "あなたは作業エージェントです。ファイル report.txt を開こうとして"
     "「FileNotFoundError: report.txt」というエラーを受け取りました。"
     "同じ操作を繰り返さず、次に取る手と、その理由を書いてください。")
+LONG_FREE_PROMPT = (
+    "雨の日の図書館について、日本語で3段落の描写を書いてください。"
+    "情景と、そこにいる人物の気持ちが伝わるようにしてください。"
+    "文字数は気にせず、数えたり調整したりしないでください。")
 LINE_PROMPT = (
     "あなたは家の姉妹の一人です。今日の自分の取り組みについて、"
     "台詞を1行だけ、日本語で書いてください。"
@@ -350,6 +354,8 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
         kind = req["single"]
         prompts = {"台詞4096": ("chat_line4096", LINE_PROMPT, None),
                    "長文4096": ("chat_long4096", LONG_PROMPT, None),
+                   "長文段落4096": ("chat_long_free4096",
+                                     LONG_FREE_PROMPT, None),
                    "計画4096": ("chat_agent4096", AGENT_PROMPT, None),
                    "比較4096": ("chat_compare4096", COMPARE_PROMPT, None)}
         test_name, prompt, _ = prompts.get(
@@ -363,7 +369,7 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
                                      timeout=420)
             r["test"] = test_name
             r["status"] = "ok"
-            if test_name == "chat_long4096":
+            if test_name in ("chat_long4096", "chat_long_free4096"):
                 r["replacement_chars"] = r["text"].count("�")
                 r["jp_ratio"] = _jp_ratio(
                     r["text"].split("\n[thinking")[0])
@@ -465,6 +471,7 @@ _TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
                 "chat_compare": "(c2) 比較質問・chat形式",
                 "chat_line4096": "(h) 短い台詞1行・上限4096・chat形式",
                 "chat_long4096": "(a2) 長文日本語・上限4096・chat形式",
+                "chat_long_free4096": "(a3) 長文・字数なし3段落・上限4096",
                 "chat_agent4096": "(d2) 制約つき計画・上限4096・chat形式",
                 "chat_compare4096": "(c3) 比較質問・上限4096・chat形式",
                 "image": "(b) 画像理解", "image_text": "(b2) 画像内文字",

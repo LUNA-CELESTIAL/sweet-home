@@ -249,14 +249,18 @@ class TrialClient:
     def generate_chat(self, model: str, prompt: str,
                       timeout: float = CALL_TIMEOUT_SECONDS,
                       think: bool | None = None,
-                      max_tokens: int | None = None) -> dict:
+                      max_tokens: int | None = None,
+                      images: list[str] | None = None) -> dict:
         # Same prompt through /api/chat (2026-12-21): external
         # reports that get a body out of Glimmer call the chat
         # endpoint, where Ollama separates thinking from content;
         # the house's /api/generate path returned the to=self
         # channel as the response itself.
+        message = {"role": "user", "content": prompt}
+        if images:
+            message["images"] = images
         body = {"model": model, "stream": False,
-                "messages": [{"role": "user", "content": prompt}]}
+                "messages": [message]}
         if max_tokens is not None:
             body["options"] = {"num_predict": max_tokens}
         if think is not None:
@@ -357,16 +361,21 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
                    "長文段落4096": ("chat_long_free4096",
                                      LONG_FREE_PROMPT, None),
                    "計画4096": ("chat_agent4096", AGENT_PROMPT, None),
-                   "比較4096": ("chat_compare4096", COMPARE_PROMPT, None)}
-        test_name, prompt, _ = prompts.get(
+                   "比較4096": ("chat_compare4096", COMPARE_PROMPT, None),
+                   "画像4096": ("chat_image4096", IMAGE_PROMPT, "image")}
+        test_name, prompt, needs = prompts.get(
             kind, ("chat_line4096", LINE_PROMPT, None))
         try:
+            images = None
+            if needs == "image":
+                raw = fetch_image(req.get("image") or DEFAULT_IMAGE)
+                images = [base64.b64encode(raw).decode("ascii")]
             # 4096 tokens at ~13 tok/s outruns the 240s call
             # timeout (2026-12-21 long single timed out at 240s
             # with no body recorded); singles get 420s.
             r = client.generate_chat(trial_model, prompt,
                                      max_tokens=4096, think=False,
-                                     timeout=420)
+                                     timeout=420, images=images)
             r["test"] = test_name
             r["status"] = "ok"
             if test_name in ("chat_long4096", "chat_long_free4096"):
@@ -474,6 +483,7 @@ _TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
                 "chat_long_free4096": "(a3) 長文・字数なし3段落・上限4096",
                 "chat_agent4096": "(d2) 制約つき計画・上限4096・chat形式",
                 "chat_compare4096": "(c3) 比較質問・上限4096・chat形式",
+                "chat_image4096": "(b3) 画像理解・上限4096・chat形式",
                 "image": "(b) 画像理解", "image_text": "(b2) 画像内文字",
                 "agent": "(d) 制約つき計画", "tool": "(e) ツールJSON",
                 "recovery": "(f) 失敗からの立て直し",

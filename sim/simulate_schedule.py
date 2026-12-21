@@ -19,6 +19,7 @@ class StubDay:
     def morning(self): pass
     def living(self): pass
     def mochiyori(self): pass
+    def solo(self): pass
     def evening(self): pass
     def solo_pair(self): pass
     def diary(self, p=None): pass
@@ -26,24 +27,16 @@ class StubDay:
 names = lambda d: [j.name for j in day_jobs(StubDay(d))]
 check("2026-12-21 maintenance: morning duty only (+close marker)",
       names(datetime.date(2026,12,21)) == ["morning duty", "maintenance close"])
-check("2026-12-22 does NOT auto-start the new form",
+check("2026-12-22 new form: daily solo, no timed mochiyori/pair",
       names(datetime.date(2026,12,22)) ==
-      ["morning duty","living 1","living 2","living 3",
-       "evening duty","solo/pair","diary"])
-schedule.NEW_FORM_START = datetime.date(2026,12,22)
-check("new form starts only when the switch is set",
-      names(datetime.date(2026,12,22)) ==
-      ["morning duty", "mochiyori", "evening duty", "diary"])
-schedule.NEW_FORM_START = None
+      ["morning duty", "solo", "evening duty", "diary"])
 check("2026-12-20 keeps old shape",
       names(datetime.date(2026,12,20)) ==
       ["morning duty","living 1","living 2","living 3",
        "evening duty","solo/pair","diary"])
-schedule.NEW_FORM_START = datetime.date(2026,12,22)
-check("mochiyori skeleton at 14:30 when enabled",
+check("solo at 14:30 (same model window)",
       [j.at for j in day_jobs(StubDay(datetime.date(2026,12,22)))
-       if j.name == "mochiyori"] == [14*60+30])
-schedule.NEW_FORM_START = None
+       if j.name == "solo"] == [14*60+30])
 
 check("leak: english deliberation refused",
       is_thinking_leak("We need to respond in Japanese. Let's craft 3 sentences."))
@@ -112,5 +105,47 @@ with tempfile.TemporaryDirectory() as td:
     check("mochiyori: closing recorded for diary/ledger",
           any(e.get("open") for e in day.events))
 
+
+# --- 2026-12-21 decision: solo thread, triggered living, voice supply
+import living_trigger as lt
+import voicesupply
+req = lt.parse_living_request("リビング開始：持ち寄り\n持ち寄り：セレーネ\n応える：ステラ、ナノ")
+check("trigger parse mochiyori", req and req["anchor"] == "selene"
+      and req["responders"] == ["stella", "nano"])
+req2 = lt.parse_living_request("リビング開始：ペア\nペア：ルナ×ナノ")
+check("trigger parse pair", req2 and req2["pair"] == ["luna", "nano"])
+check("voicesupply inert unconfigured", not voicesupply.configured())
+
+with tempfile.TemporaryDirectory() as td:
+    poster = ConsolePoster()
+    script = {k: ["うん、今日は窓辺で考えてたよ。"]*10 for k in
+              ("luna","sirius","spica","stella","selene","nano","hina","kohaku")}
+    day = Day(FakeLLM(script), poster, datetime.date(2026,12,22),
+              None, seed, [], Path(td), mochiyori_llm=FakeLLM(script))
+    day.solo()
+    living = [x["text"] for x in poster.posts if x["channel"] == "living"]
+    check("solo: header + 3 lines", len(living) == 4)
+    import threads as _t
+    member = _t.solo_member_for(datetime.date(2026,12,22))
+    saved = _t.load_thread(Path(td), member)
+    check("solo: thread updated with result", bool(saved["last"]))
+
+with tempfile.TemporaryDirectory() as td:
+    poster = ConsolePoster()
+    script = {k: ["うん、今日は窓辺で考えてたよ。"]*10 for k in
+              ("luna","sirius","spica","stella","selene","nano","hina","kohaku")}
+    llm = FakeLLM(script)
+    req = lt.parse_living_request("リビング開始：持ち寄り\n持ち寄り：セレーネ\n応える：ステラ、ナノ")
+    req["id"] = "1"
+    lt.save_request(Path(td), req)
+    ran = lt.run_pending(Path(td), poster, llm, datetime.date(2026,12,22))
+    work = [x["text"] for x in poster.posts if x["channel"] == "work"]
+    check("trigger: preview to work channel",
+          ran and any("プレビュー" in t for t in work))
+    lt.save_decision(Path(td), {"action": "screen",
+                                "title": "持ち寄り：セレーネ"}, "2")
+    lt.run_pending(Path(td), poster, llm, datetime.date(2026,12,22))
+    living = [x["text"] for x in poster.posts if x["channel"] == "living"]
+    check("trigger: approved preview posts to living", len(living) >= 2)
 print("FAILURES" if fails else "simulate_schedule: all checks passed")
 sys.exit(1 if fails else 0)

@@ -303,9 +303,12 @@ def main():
             # client is only ever used by that one slot.
             slot_llm = OllamaClient(llm.base_url, solopair.MODEL)
             import schedule as _sched
-            mochiyori_llm = (OllamaClient(llm.base_url,
-                                          _sched.MOCHIYORI_MODEL)
-                             if _sched.MOCHIYORI_MODEL else None)
+            from llm import FallbackClient
+            mochiyori_llm = (
+                FallbackClient(
+                    OllamaClient(llm.base_url, _sched.MOCHIYORI_MODEL),
+                    OllamaClient(llm.base_url, solopair.MODEL))
+                if _sched.MOCHIYORI_MODEL else None)
             day = Day(llm, poster, today,
                       fetch_today(cfg.get("WEATHER_AREA_CODE", "130000")),
                       seed, [],
@@ -371,6 +374,18 @@ def main():
                 }
                 if run_pending(ROOT / "out", video, poster,
                                trial_ctx=trial_ctx):
+                    idle_state["last"] = "ran"
+                    return True
+                import voicesupply as _vs
+                import datetime as _dt
+                if _vs.run_pending(
+                        ROOT / "out", today.isoformat(),
+                        (today + _dt.timedelta(days=1)).isoformat()):
+                    idle_state["last"] = "ran"
+                    return True
+                import living_trigger as _lt
+                if mochiyori_llm is not None and _lt.run_pending(
+                        ROOT / "out", poster, mochiyori_llm, today):
                     idle_state["last"] = "ran"
                     return True
                 if _sched.is_maintenance(today):

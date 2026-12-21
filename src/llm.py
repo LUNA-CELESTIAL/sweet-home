@@ -132,3 +132,43 @@ class OllamaClient:
                 res.read()
         except Exception:
             pass
+
+
+class FallbackClient:
+    """Primary model first, fallback when it cannot run at all
+    (2026-12-21: Glimmer first for solo/mochiyori, Qwen4 if it
+    fails — the reverse order, so the candidate is judged under
+    real conditions and the house never stalls on its absence).
+    A broken line is the caller's guard, as everywhere; this
+    only catches the model not answering."""
+
+    def __init__(self, primary, fallback):
+        self.primary = primary
+        self.fallback = fallback
+        self.last_hit_cap = False
+        self.used_fallback = False
+
+    def generate(self, prompt: str, speaker_id: str = "",
+                 max_tokens: int = LINE_MAX_TOKENS) -> str:
+        try:
+            text = self.primary.generate(prompt, speaker_id,
+                                         max_tokens=max_tokens)
+            self.last_hit_cap = getattr(self.primary,
+                                        "last_hit_cap", False)
+            return text
+        except Exception as e:
+            print(f"llm: primary model failed ({e!r}); "
+                  "falling back", flush=True)
+            self.used_fallback = True
+            text = self.fallback.generate(prompt, speaker_id,
+                                          max_tokens=max_tokens)
+            self.last_hit_cap = getattr(self.fallback,
+                                        "last_hit_cap", False)
+            return text
+
+    def release(self) -> None:
+        for client in (self.primary, self.fallback):
+            try:
+                client.release()
+            except Exception:
+                pass

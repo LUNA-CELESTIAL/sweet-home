@@ -210,15 +210,10 @@ def day_jobs(day, site_export_path=None) -> list[TimedJob]:
     diary = TimedJob(21 * 60 + 30, "diary",
                      lambda: day.diary(site_export_path), retries=1)
     if _sched.is_new_form(day.date):
-        jobs = [morning,
-                TimedJob(_sched.MOCHIYORI_MINUTES, "mochiyori",
-                         lambda: day.mochiyori()),
-                evening]
-        if _sched.SOLOPAIR_AFTER_TRIAL == "separate":
-            jobs.append(TimedJob(20 * 60 + 45, "solo/pair",
-                                 lambda: day.solo_pair()))
-        jobs.append(diary)
-        return jobs
+        return [morning,
+                TimedJob(_sched.MOCHIYORI_MINUTES, "solo",
+                         lambda: day.solo()),
+                evening, diary]
     return [
         morning,
         TimedJob(10 * 60 + 30, "living 1", lambda: day.living()),

@@ -171,12 +171,11 @@ def main():
                 assert video3.calls  # native fallback ran
         print("voice duty: B -> C -> native ladder holds")
 
-        # Nano's evening duty (2026-12-19) renders in her prepared
-        # voice too; a wav for a member outside the whitelist
-        # (Selene's 2026-12-18 evening) is ignored.
+        # All eight render in their prepared voice (2026-12-21
+        # decision widened the whitelist from Luna/Nano).
         for date_s, slot, line, expect_voice in [
                 ("2026-12-19", "evening", "こんばんは、ナノだよ。", True),
-                ("2026-12-18", "evening", "こんばんは、セレーネです。", False)]:
+                ("2026-12-18", "evening", "こんばんは、セレーネです。", True)]:
             wav_n = out / "duty-prompts" / f"{date_s}-{slot}.wav"
             with _wave.open(str(wav_n), "wb") as w:
                 w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
@@ -197,7 +196,7 @@ def main():
                 assert video4.calls == []
             else:
                 assert video4.variants == [] and video4.calls
-        print("voice duty: Nano in, non-whitelist wav ignored")
+        print("voice duty: all eight in (2026-12-21)")
 
     # --- video prompt: per-field overrides stand on the table
     member = duty_member(datetime.date(2026, 12, 10), "morning")

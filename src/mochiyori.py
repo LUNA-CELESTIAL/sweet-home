@@ -103,14 +103,19 @@ def _prompt(seed: dict, transcript: list[dict], member: dict,
 
 
 def run_mochiyori(seed: dict, date: datetime.date, llm,
-                  on_line=None) -> list[dict]:
+                  on_line=None, participants=None) -> list[dict]:
     """Anchor brings, two respond, anchor receives, one responds
     again, anchor closes. Six turns at most; broken lines are
     regenerated once, then dropped, as in the living room."""
-    anchor, guest1, guest2 = participants_for(date)
-    order = [(anchor, "bring"), (guest1, "respond"),
-             (guest2, "respond"), (anchor, "again"),
-             (guest1, "again"), (anchor, "close")]
+    people = participants or participants_for(date)
+    anchor = people[0]
+    guests = people[1:3]
+    order = [(anchor, "bring")]
+    order += [(g, "respond") for g in guests]
+    order.append((anchor, "again"))
+    if guests:
+        order.append((guests[0], "again"))
+    order.append((anchor, "close"))
     transcript: list[dict] = []
     for member, role in order:
         prompt = _prompt(seed, transcript, member, role)

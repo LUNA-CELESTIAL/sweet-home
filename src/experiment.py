@@ -354,6 +354,18 @@ class ExperimentWatcher:
                     self._post(f"週間テーマを受け取ったよ（{added}件）。"
                                "その日のリビングで使うね。")
                 continue
+            import living_trigger as _lt
+            decision = _lt.parse_living_decision(msg.get("content", ""))
+            if decision is not None:
+                _lt.save_decision(self.out_dir, decision, msg["id"])
+                continue
+            living_req = _lt.parse_living_request(msg.get("content", ""))
+            if living_req is not None:
+                living_req["id"] = msg["id"]
+                _lt.save_request(self.out_dir, living_req)
+                self._post("リビング開始を受け取ったよ。"
+                           "プレビューを作業場に出すね。")
+                continue
             req = parse_audio_request(msg.get("content", "")) or \
                 parse_request(msg.get("content", "")) or \
                 parse_pixel_request(msg.get("content", "")) or \

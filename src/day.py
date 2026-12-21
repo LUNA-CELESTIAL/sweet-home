@@ -25,7 +25,8 @@ LIVING_TIMES = [10 * 60 + 30, 12 * 60 + 30, 14 * 60 + 30]
 # (stage 1: Luna, 2026-12-17; Nano added 2026-12-18 by Ruru's
 # decision, first run her 2026-12-19 evening duty). A wav
 # attached for anyone else is ignored, never misused.
-VOICE_DUTY_MEMBERS = {"luna", "nano"}
+VOICE_DUTY_MEMBERS = {"luna", "sirius", "spica", "stella",
+                      "selene", "nano", "hina", "kohaku"}  # all eight, 2026-12-21
 
 
 def cluster_order_for(seed: dict, date: datetime.date, cluster_idx: int) -> list[str]:
@@ -439,6 +440,45 @@ class Day:
                 self.mochiyori_llm.release()
             except Exception:
                 pass
+
+    def solo(self):
+        """Daily solo (from 2026-12-22): one sister advances her
+        own thread a little and receives the result back into it
+        (threads.py). Not presentation preparation."""
+        import threads as _t
+        member = _t.solo_member_for(self.date)
+        thread = _t.load_thread(self.out_dir, member)
+        llm = self.mochiyori_llm or self.llm
+        header = f"―― ソロの時間：{member['name']} ――"
+        quiet = _t.ask_pass(llm, member, thread)
+        self.poster.post("living", "リビング", header)
+        if quiet is not None:
+            self.poster.post("living", member["name"], quiet)
+            self.record({"minutes": _t.SLOT_MINUTES,
+                         "member": member["name"],
+                         "topic": thread["question"], "quote": quiet})
+            self.result["solo"] = {"member": member["id"], "quiet": True}
+            self._release_mochiyori()
+            return
+        posted = {"n": 0}
+
+        def on_line(t):
+            if posted["n"] > 0 and self.line_gap_minutes and self.sleeper:
+                self.sleeper(self.line_gap_minutes())
+            posted["n"] += 1
+            self.poster.post("living", t["name"], t["text"])
+
+        transcript, thread = _t.run_solo(llm, member, thread,
+                                         self.date, on_line=on_line)
+        _t.save_thread(self.out_dir, thread)
+        if transcript:
+            self.record({"minutes": _t.SLOT_MINUTES,
+                         "member": member["name"],
+                         "topic": thread["question"],
+                         "quote": transcript[-1]["text"], "open": True})
+        self.result["solo"] = {"member": member["id"], "quiet": False,
+                               "lines": len(transcript)}
+        self._release_mochiyori()
 
     def evening(self):
         member = duty_member(self.date, "evening")

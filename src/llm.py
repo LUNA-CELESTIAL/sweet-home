@@ -33,6 +33,14 @@ def clean_response(text: str) -> str:
     </think>, the opening tag never arriving. Line-shaped outputs
     (duty, living) were already immune via extract_line; prose
     outputs (diary sections, closings, impressions) were not."""
+    # Muse Glimmer channel format (2026-12-21 trial + others'
+    # reports): reasoning is addressed to=self, the answer to=user.
+    # Keep only what follows the last to=user marker; a response
+    # that never reaches to=user is all deliberation and the
+    # leak gate downstream refuses it.
+    if "to=user" in text:
+        text = text.rsplit("to=user", 1)[1]
+        text = re.sub(r"^<\|message\|>", "", text.strip())
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     if "</think>" in text:
         text = text.split("</think>", 1)[1]

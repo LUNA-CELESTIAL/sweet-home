@@ -306,7 +306,8 @@ def main():
             from llm import FallbackClient
             mochiyori_llm = (
                 FallbackClient(
-                    OllamaClient(llm.base_url, _sched.MOCHIYORI_MODEL),
+                    OllamaClient(llm.base_url, _sched.MOCHIYORI_MODEL,
+                                 think=False),
                     OllamaClient(llm.base_url, solopair.MODEL))
                 if _sched.MOCHIYORI_MODEL else None)
             day = Day(llm, poster, today,

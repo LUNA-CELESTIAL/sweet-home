@@ -79,19 +79,24 @@ class FakeLLM:
 
 
 class OllamaClient:
-    def __init__(self, base_url: str, model: str):
+    def __init__(self, base_url: str, model: str,
+                 think: bool | None = None):
         if not model or model.startswith("（"):
             raise ValueError("OLLAMA_MODEL is unset or still a placeholder")
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.think = think
         self.last_hit_cap = False
 
     def generate(self, prompt: str, speaker_id: str = "",
                  max_tokens: int = LINE_MAX_TOKENS) -> str:
-        body = json.dumps({
+        payload = {
             "model": self.model, "prompt": prompt, "stream": False,
             "options": {"num_predict": max_tokens},
-        }).encode()
+        }
+        if self.think is not None:
+            payload["think"] = self.think
+        body = json.dumps(payload).encode()
         # One retry on a transient stall (2026-11-29): a single
         # 300-second timeout used to be fatal to whatever job
         # called us — the 2026-11-28 diary died this way. A wedged
@@ -139,8 +144,10 @@ class FallbackClient:
     (2026-12-21: Glimmer first for solo/mochiyori, Qwen4 if it
     fails — the reverse order, so the candidate is judged under
     real conditions and the house never stalls on its absence).
-    A broken line is the caller's guard, as everywhere; this
-    only catches the model not answering."""
+    Thinking leakage counts as failing too (2026-12-21 trial:
+    Glimmer's first long test came back as English deliberation,
+    Japanese ratio 0.258) — a leaked answer falls back instead
+    of reaching the living room."""
 
     def __init__(self, primary, fallback):
         self.primary = primary
@@ -155,6 +162,8 @@ class FallbackClient:
                                          max_tokens=max_tokens)
             self.last_hit_cap = getattr(self.primary,
                                         "last_hit_cap", False)
+            if is_thinking_leak(text):
+                raise ValueError("primary model leaked thinking")
             return text
         except Exception as e:
             print(f"llm: primary model failed ({e!r}); "

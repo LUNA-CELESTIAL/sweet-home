@@ -571,7 +571,8 @@ def _run_modeltrial(req_path: Path, req: dict, out_dir: Path,
             fetch_image=lambda name: modeltrial.fetch_comfy_image(
                 trial_ctx["comfy_base"], name),
             temp_c=trial_ctx.get("temp_c"),
-            temp_limit=trial_ctx.get("temp_limit", 85.0))
+            temp_limit=trial_ctx.get("temp_limit", 85.0),
+            temp_detail=trial_ctx.get("temp_detail"))
         report = modeltrial.build_report(req, result, production)
         report_path = out_dir / "experiments" / f"{req_path.stem}-modeltrial.md"
         report_path.write_text(report, encoding="utf-8")
@@ -645,7 +646,8 @@ def _run_shadow(req_path: Path, req: dict, out_dir: Path,
         result = shadow.run_shadow_battery(
             req, client=client, production_model=production,
             temp_c=trial_ctx.get("temp_c"),
-            temp_limit=trial_ctx.get("temp_limit", 85.0))
+            temp_limit=trial_ctx.get("temp_limit", 85.0),
+            temp_detail=trial_ctx.get("temp_detail"))
         report = shadow.build_shadow_report(req, result, production)
         report_path = out_dir / "experiments" / f"{req_path.stem}-shadow.md"
         report_path.write_text(report, encoding="utf-8")

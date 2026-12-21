@@ -229,6 +229,23 @@ def main():
                     pass
             return max(temps) if temps else 40.0
 
+        def temp_detail() -> str:
+            # Which zone is hottest, for abort reports: the limit
+            # reads every zone, so the max alone hides which part
+            # of the machine is actually hot (2026-12-21).
+            best = None
+            for zone in Path("/sys/class/thermal").glob("thermal_zone*"):
+                try:
+                    value = int((zone / "temp").read_text().strip()) / 1000
+                    kind = (zone / "type").read_text().strip()
+                except Exception:
+                    continue
+                if best is None or value > best[0]:
+                    best = (value, zone.name, kind)
+            if best is None:
+                return "温度ゾーン不明"
+            return f"{best[1]} {best[2]} {best[0]:.1f}℃"
+
         import json as _json
         import random as _random
         gap_lo = float(cfg.get("CHAT_POST_INTERVAL_MIN_MINUTES", "3"))
@@ -369,6 +386,7 @@ def main():
                     "comfy_base": cfg.get("COMFYUI_BASE_URL",
                                           "http://localhost:8188"),
                     "temp_c": temp_c,
+                    "temp_detail": temp_detail,
                     "temp_limit": float(cfg.get("GPU_TEMP_LIMIT_C", "85")),
                     "now_minutes": now_minutes,
                     "date": today,

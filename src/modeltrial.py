@@ -250,7 +250,7 @@ def _jp_ratio(text: str) -> float:
 
 def run_battery(req: dict, *, client: TrialClient, production_model: str,
                 fetch_image, temp_c=None, temp_limit: float = 85.0,
-                clock=time.monotonic) -> dict:
+                temp_detail=None, clock=time.monotonic) -> dict:
     """Run the fixed battery. Returns {tests: [...], abort: str|None};
     each test is a generate() result plus {test, status, error?},
     or a bare {test, model, status, error} when it never ran.
@@ -264,7 +264,16 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
         if clock() - started > BATTERY_LIMIT_SECONDS:
             raise Abort(f"全体の上限（{BATTERY_LIMIT_SECONDS // 60}分）に達した")
         if temp_c is not None and temp_c() >= temp_limit:
-            raise Abort("GPU温度が上限に達した")
+            # Name the zone that hit the limit (2026-12-21): the
+            # house reads every thermal zone and takes the max, so
+            # "GPU temperature" alone does not say which part is hot.
+            detail = ""
+            if temp_detail is not None:
+                try:
+                    detail = f"（{temp_detail()}）"
+                except Exception:
+                    detail = ""
+            raise Abort(f"温度が上限{temp_limit:.0f}℃に達した{detail}")
 
     def run_one(test: str, model: str, prompt: str,
                 images: list[str] | None = None,
@@ -292,8 +301,10 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
     # stop: the text results stand.
     try:
         try:
-            tests.append(run_one("long", trial_model, LONG_PROMPT))
-            check_point()
+            # Short tests first, long last (2026-12-21): the long
+            # test ran first twice and the battery aborted on heat
+            # before the short tests the solo slot actually needs
+            # were ever measured.
             images = None
             fetch_error = None
             try:
@@ -336,6 +347,8 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
             check_point()
             tests.append(run_one("continuity", trial_model,
                                  CONTINUITY_PROMPT))
+            check_point()
+            tests.append(run_one("long", trial_model, LONG_PROMPT))
         finally:
             client.unload(trial_model)
         check_point()

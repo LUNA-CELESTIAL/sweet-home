@@ -355,8 +355,12 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
         test_name, prompt, _ = prompts.get(
             kind, ("chat_line4096", LINE_PROMPT, None))
         try:
+            # 4096 tokens at ~13 tok/s outruns the 240s call
+            # timeout (2026-12-21 long single timed out at 240s
+            # with no body recorded); singles get 420s.
             r = client.generate_chat(trial_model, prompt,
-                                     max_tokens=4096, think=False)
+                                     max_tokens=4096, think=False,
+                                     timeout=420)
             r["test"] = test_name
             r["status"] = "ok"
             if test_name == "chat_long4096":

@@ -105,16 +105,16 @@ def parse_modeltrial_request(content: str) -> dict | None:
     if not text.startswith("モデル試運転"):
         return None
     lines = text.splitlines()
-    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     model = ""
     image = DEFAULT_IMAGE
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("モデル"):
-            model = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            model = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
         if s.startswith("画像"):
-            image = s.split("：", 1)[-1].split(":", 1)[-1].strip() or image
+            image = re.split(r"[:：]", s, maxsplit=1)[-1].strip() or image
             continue
     if not valid_model_name(model):
         return None

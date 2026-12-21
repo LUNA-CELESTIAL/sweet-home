@@ -101,7 +101,7 @@ def parse_request(content: str) -> dict | None:
     if not text.startswith("実験"):
         return None
     lines = text.splitlines()
-    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     image = DEFAULT_IMAGE
     duration = 5.0
     prompt_lines: list[str] = []
@@ -109,7 +109,7 @@ def parse_request(content: str) -> dict | None:
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("画像"):
-            image = s.split("：", 1)[-1].split(":", 1)[-1].strip() or image
+            image = re.split(r"[:：]", s, maxsplit=1)[-1].strip() or image
             continue
         if s.startswith("尺"):
             m = re.search(r"(\d+(?:\.\d+)?)", s)
@@ -132,14 +132,14 @@ def parse_pixel_request(content: str) -> dict | None:
     if not text.startswith("画像実験"):
         return None
     lines = text.splitlines()
-    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     member = ""
     denoise = None
     extra = ""
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("対象"):
-            member = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            member = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
         if s.lower().startswith("denoise") or s.startswith("デノイズ"):
             m = re.search(r"(\d+(?:\.\d+)?)", s)
@@ -147,7 +147,7 @@ def parse_pixel_request(content: str) -> dict | None:
                 denoise = float(m.group(1))
             continue
         if s.startswith("追加タグ"):
-            extra = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            extra = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
     if not member:
         return None
@@ -171,7 +171,7 @@ def parse_costume_request(content: str) -> dict | None:
     if not text.startswith("衣装実験"):
         return None
     lines = text.splitlines()
-    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     member = "luna"
     denoise = None
     costume_lines: list[str] = []
@@ -179,7 +179,7 @@ def parse_costume_request(content: str) -> dict | None:
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("対象"):
-            member = s.split("：", 1)[-1].split(":", 1)[-1].strip() or member
+            member = re.split(r"[:：]", s, maxsplit=1)[-1].strip() or member
             continue
         if s.lower().startswith("denoise") or s.startswith("デノイズ"):
             m = re.search(r"(\d+(?:\.\d+)?)", s)
@@ -188,7 +188,7 @@ def parse_costume_request(content: str) -> dict | None:
             continue
         if s.startswith("衣装"):
             in_costume = True
-            rest = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            rest = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             if rest and rest != s:
                 costume_lines.append(rest)
             continue
@@ -229,17 +229,17 @@ def parse_audio_request(content: str) -> dict | None:
     if not text.startswith("音声実験"):
         return None
     lines = text.splitlines()
-    note = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip() if lines else ""
+    note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     req = {"kind": "audio", "note": note, "variant": "", "member": "luna",
            "line": "", "duration": 11.0, "seed": 20261217}
     for ln in lines[1:]:
         t = ln.strip()
         if t.startswith("方式"):
-            req["variant"] = t.split("：", 1)[-1].split(":", 1)[-1].strip().upper()
+            req["variant"] = re.split(r"[:：]", t, maxsplit=1)[-1].strip().upper()
         elif t.startswith("対象"):
-            req["member"] = t.split("：", 1)[-1].split(":", 1)[-1].strip() or "luna"
+            req["member"] = re.split(r"[:：]", t, maxsplit=1)[-1].strip() or "luna"
         elif t.startswith("台詞"):
-            req["line"] = t.split("：", 1)[-1].split(":", 1)[-1].strip()
+            req["line"] = re.split(r"[:：]", t, maxsplit=1)[-1].strip()
         elif t.startswith("尺"):
             m = re.search(r"(\d+(?:\.\d+)?)", t)
             if m:

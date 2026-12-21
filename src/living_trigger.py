@@ -27,6 +27,7 @@ adding 上限超え可 to the request).
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 from personas import PERSONAS, by_id
@@ -40,7 +41,7 @@ def parse_living_request(content: str) -> dict | None:
     if not text.startswith("リビング開始"):
         return None
     lines = text.splitlines()
-    head = lines[0].split("：", 1)[-1].split(":", 1)[-1].strip()
+    head = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip()
     mode = "pair" if "ペア" in head else "mochiyori"
     req = {"kind": "living", "mode": mode, "anchor": "",
            "responders": [], "pair": [], "thread": "",
@@ -48,23 +49,23 @@ def parse_living_request(content: str) -> dict | None:
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("持ち寄り"):
-            name = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            name = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             if name in _BY_NAME:
                 req["anchor"] = _BY_NAME[name]["id"]
         elif s.startswith("応える"):
-            names = s.split("：", 1)[-1].split(":", 1)[-1]
+            names = re.split(r"[:：]", s, maxsplit=1)[-1]
             for name in names.replace("、", ",").split(","):
                 name = name.strip()
                 if name in _BY_NAME:
                     req["responders"].append(_BY_NAME[name]["id"])
         elif s.startswith("ペア"):
-            names = s.split("：", 1)[-1].split(":", 1)[-1]
+            names = re.split(r"[:：]", s, maxsplit=1)[-1]
             for name in names.replace("×", "x").split("x"):
                 name = name.strip()
                 if name in _BY_NAME:
                     req["pair"].append(_BY_NAME[name]["id"])
         elif s.startswith("糸"):
-            req["thread"] = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            req["thread"] = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
     if mode == "mochiyori" and not req["anchor"]:
         return None
     if mode == "pair" and len(req["pair"]) != 2:
@@ -78,7 +79,7 @@ def parse_living_decision(content: str) -> dict | None:
     for prefix, action in (("リビング上映", "screen"),
                            ("リビング却下", "reject")):
         if text.startswith(prefix):
-            rest = text.split("：", 1)[-1].split(":", 1)[-1].strip()
+            rest = re.split(r"[:：]", text, maxsplit=1)[-1].strip()
             return {"action": action, "title": rest}
     return None
 

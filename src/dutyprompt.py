@@ -66,7 +66,7 @@ def parse_duty_prompt(content: str) -> dict | None:
         s = ln.strip()
         for key in ("台詞", "場面", "空気", "締め"):
             if s.startswith(key):
-                fields[key] = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+                fields[key] = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
                 break
     line = fields.get("台詞", "").strip()
     # Luna may wrap the line in 「」 out of habit; the poster and

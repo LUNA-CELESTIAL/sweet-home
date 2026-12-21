@@ -46,19 +46,19 @@ def parse_vlog_request(content: str) -> dict | None:
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("継続"):
-            chain = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            chain = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
         if s.startswith("テーマ"):
-            theme = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            theme = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
         if s.startswith("見どころ"):
-            highlight = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            highlight = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
         if s.startswith("意図"):
-            intent = s.split("：", 1)[-1].split(":", 1)[-1].strip()
+            intent = re.split(r"[:：]", s, maxsplit=1)[-1].strip()
             continue
         if s.startswith("画像"):
-            image = s.split("：", 1)[-1].split(":", 1)[-1].strip() or image
+            image = re.split(r"[:：]", s, maxsplit=1)[-1].strip() or image
             continue
         if s.startswith("尺"):
             m = re.search(r"(\d+(?:\.\d+)?)", s)

@@ -44,7 +44,10 @@ def generate(member: str, text: str, seed: int) -> bytes:
              "--output-wav", str(out)],
             cwd=IRODORI_DIR, check=True, timeout=600,
             capture_output=True,
-            env={**os.environ, "HF_HUB_DISABLE_XET": "1"})
+            env={**os.environ, "HF_HUB_DISABLE_XET": "1",
+                 # GB10 (sm121): JIT fusion calls nvrtc with an
+                 # arch this torch does not know; eager works.
+                 "PYTORCH_JIT": "0"})
         return out.read_bytes()
 
 

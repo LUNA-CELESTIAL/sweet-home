@@ -11,8 +11,14 @@ services:
       VOICEVOX_BASE_URL: "http://host.docker.internal:50021"
       COMFYUI_BASE_URL: "http://host.docker.internal:8188"
       COMFYUI_WORKFLOW_PATH: "/app/workflows/duty_h3.json"
+      # Irodori-TTS host service (host/irodori_service.py);
+      # duty voice supply stays inert until IRODORI_CMD is set
+      # in .env (see src/irodori_client.py for the template).
+      IRODORI_URL: "http://host.docker.internal:8899/generate"
+      IRODORI_REF_DIR: "/app/irodori-refs"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./out:/app/out
       - ./export:/app/export
+      - ./irodori-refs:/app/irodori-refs:ro

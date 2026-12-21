@@ -8,3 +8,9 @@ data/
 __pycache__/
 *.pyc
 .venv/
+
+# ホスト側で試すIrodori（家リポジトリには入れない）
+Irodori-TTS/
+
+# 声の素材とホスト側試行はgitに入れない
+irodori-refs/

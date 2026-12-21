@@ -447,9 +447,13 @@ class ExperimentWatcher:
                 print(f"experiment: costume request received '{req['note']}' "
                       f"(member={req['member']}, "
                       f"denoise={req.get('denoise', 'default')})", flush=True)
+            elif req.get("kind") == "voice":
+                print(f"experiment: voice request received "
+                      f"'{req['note']}' (member={req['member']})", flush=True)
             else:
                 print(f"experiment: request received '{req['note']}' "
-                      f"(image={req['image']}, {req['duration']}s)", flush=True)
+                      f"(image={req.get('image')}, {req.get('duration')}s)",
+                      flush=True)
             found = req
         if messages:
             self._save_state()

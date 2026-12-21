@@ -1,0 +1,15 @@
+[Unit]
+Description=Irodori-TTS host service for sweet-home duty voices
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lulu/luna/luna_docker/sweet-home
+Environment=IRODORI_DIR=./Irodori-TTS
+Environment=IRODORI_REF_DIR=./irodori-refs
+ExecStart=/usr/bin/python3 host/irodori_service.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

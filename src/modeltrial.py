@@ -63,6 +63,10 @@ RECOVERY_PROMPT = (
     "あなたは作業エージェントです。ファイル report.txt を開こうとして"
     "「FileNotFoundError: report.txt」というエラーを受け取りました。"
     "同じ操作を繰り返さず、次に取る手と、その理由を書いてください。")
+LINE_PROMPT = (
+    "あなたは家の姉妹の一人です。今日の自分の取り組みについて、"
+    "台詞を1行だけ、日本語で書いてください。"
+    "形式は「台詞」の形で、説明は付けないでください。")
 CONTINUITY_PROMPT = (
     "あなたは家の姉妹の一人です。自分の取り組みとして、"
     "今気になっている問いをひとつ立ててください。"
@@ -108,6 +112,7 @@ def parse_modeltrial_request(content: str) -> dict | None:
     note = re.split(r"[:：]", lines[0], maxsplit=1)[-1].strip() if lines else ""
     model = ""
     image = DEFAULT_IMAGE
+    single_line = False
     for ln in lines[1:]:
         s = ln.strip()
         if s.startswith("モデル"):
@@ -116,10 +121,16 @@ def parse_modeltrial_request(content: str) -> dict | None:
         if s.startswith("画像"):
             image = re.split(r"[:：]", s, maxsplit=1)[-1].strip() or image
             continue
+        if s.startswith("単発"):
+            # One short line at a raised cap, nothing else
+            # (2026-12-21: does Glimmer reach the body at 4096,
+            # and how much thinking does it spend getting there?)
+            single_line = True
+            continue
     if not valid_model_name(model):
         return None
     return {"kind": "modeltrial", "note": note, "model": model.strip(),
-            "image": image}
+            "image": image, "single_line": single_line}
 
 
 def minutes_until_next_job(now_minutes: float,
@@ -334,6 +345,21 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
     # stops there. An image test the model cannot take (or an
     # image that cannot be fetched) is a recorded gap, not a
     # stop: the text results stand.
+    if req.get("single_line"):
+        try:
+            r = client.generate_chat(trial_model, LINE_PROMPT,
+                                     max_tokens=4096, think=False)
+            r["test"] = "chat_line4096"
+            r["status"] = "ok"
+            tests.append(r)
+        except TrialTimeout as e:
+            abort = f"試運転モデルが詰まった: {e}"
+        except TrialError as e:
+            abort = f"試運転モデルを実行できなかった: {e}"
+        finally:
+            client.unload(trial_model)
+        return {"tests": tests, "abort": abort}
+
     try:
         try:
             # Short tests first, long last (2026-12-21): the long
@@ -421,6 +447,7 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
 
 _TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
                 "chat_compare": "(c2) 比較質問・chat形式",
+                "chat_line4096": "(h) 短い台詞1行・上限4096・chat形式",
                 "image": "(b) 画像理解", "image_text": "(b2) 画像内文字",
                 "agent": "(d) 制約つき計画", "tool": "(e) ツールJSON",
                 "recovery": "(f) 失敗からの立て直し",

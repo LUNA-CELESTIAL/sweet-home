@@ -269,8 +269,11 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
     def run_one(test: str, model: str, prompt: str,
                 images: list[str] | None = None,
                 max_tokens: int = 1024) -> dict:
+        # The house runs its slot models with think off; the
+        # trial measures that condition (2026-12-21: without it
+        # Glimmer's long test was English deliberation).
         r = client.generate(model, prompt, images=images,
-                            max_tokens=max_tokens)
+                            max_tokens=max_tokens, think=False)
         r["test"] = test
         r["status"] = "ok"
         if test == "long":

@@ -230,6 +230,41 @@ class TrialClient:
             "prompt_eval_count": data.get("prompt_eval_count") or 0,
         }
 
+    def generate_chat(self, model: str, prompt: str,
+                      timeout: float = CALL_TIMEOUT_SECONDS,
+                      think: bool | None = None,
+                      max_tokens: int | None = None) -> dict:
+        # Same prompt through /api/chat (2026-12-21): external
+        # reports that get a body out of Glimmer call the chat
+        # endpoint, where Ollama separates thinking from content;
+        # the house's /api/generate path returned the to=self
+        # channel as the response itself.
+        body = {"model": model, "stream": False,
+                "messages": [{"role": "user", "content": prompt}]}
+        if max_tokens is not None:
+            body["options"] = {"num_predict": max_tokens}
+        if think is not None:
+            body["think"] = think
+        t0 = time.monotonic()
+        data = self.post_json(f"{self.base_url}/api/chat", body, timeout)
+        seconds = time.monotonic() - t0
+        message = data.get("message") or {}
+        text = (message.get("content") or "").strip()
+        thinking = (message.get("thinking") or "").strip()
+        eval_count = data.get("eval_count") or 0
+        eval_seconds = (data.get("eval_duration") or 0) / 1e9
+        return {
+            "model": model, "prompt": prompt,
+            "text": text + (f"\n[thinking {len(thinking)}字] "
+                            f"{thinking[:400]}" if thinking else ""),
+            "think": think,
+            "seconds": round(seconds, 1), "chars": len(text),
+            "eval_count": eval_count,
+            "tok_per_sec": round(eval_count / eval_seconds, 1)
+            if eval_count and eval_seconds else None,
+            "prompt_eval_count": data.get("prompt_eval_count") or 0,
+        }
+
     def unload(self, model: str) -> None:
         try:
             self.post_json(f"{self.base_url}/api/generate",
@@ -305,6 +340,13 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
             # test ran first twice and the battery aborted on heat
             # before the short tests the solo slot actually needs
             # were ever measured.
+            chat_r = client.generate_chat(
+                trial_model, COMPARE_PROMPT, max_tokens=1024,
+                think=False)
+            chat_r["test"] = "chat_compare"
+            chat_r["status"] = "ok"
+            tests.append(chat_r)
+            check_point()
             images = None
             fetch_error = None
             try:
@@ -378,6 +420,7 @@ def run_battery(req: dict, *, client: TrialClient, production_model: str,
 
 
 _TEST_TITLES = {"long": "(a) 長文日本語", "compare": "(c) 比較質問",
+                "chat_compare": "(c2) 比較質問・chat形式",
                 "image": "(b) 画像理解", "image_text": "(b2) 画像内文字",
                 "agent": "(d) 制約つき計画", "tool": "(e) ツールJSON",
                 "recovery": "(f) 失敗からの立て直し",

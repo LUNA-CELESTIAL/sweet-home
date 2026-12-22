@@ -359,7 +359,8 @@ class ExperimentWatcher:
     def poll_once(self) -> dict | None:
         try:
             messages = self.fetch(self.last_seen)
-        except Exception:
+        except Exception as e:
+            print(f"experiment watcher: fetch failed: {e!r}", flush=True)
             return None
         if self.last_seen is None:
             if messages:
@@ -461,7 +462,13 @@ class ExperimentWatcher:
 
     def run_forever(self, interval_seconds: int = 60):
         while True:
-            self.poll_once()
+            try:
+                self.poll_once()
+            except Exception as e:
+                # A watcher thread must never die silently
+                # (2026-12-22: both watchers stopped at 19:49
+                # the night before and requests piled up unseen).
+                print(f"watcher poll failed (src/experiment.py): {e!r}", flush=True)
             time.sleep(interval_seconds)
 
 

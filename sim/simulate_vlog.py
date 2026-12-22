@@ -87,7 +87,7 @@ def main():
     assert req["chain_from"] == ""  # optional, defaults to no chain
     assert themed["highlight"].startswith("最後の"), themed
     assert req["theme"] == "" and req["highlight"] == ""  # optional
-    body, edit_text, _narr = split_memo_edit(parse_memo(MEMO_EDIT))
+    body, edit_text, _narr, _bgm = split_memo_edit(parse_memo(MEMO_EDIT))
     assert "編集" not in body and "微笑む" in body, body
     assert edit_text == "ループ、表紙：2.5", edit_text
     spec = edit_mod.parse_edit_spec(edit_text)

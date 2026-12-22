@@ -99,6 +99,7 @@ def split_memo_edit(memo: str) -> tuple[str, str | None, str | None]:
     body_lines: list[str] = []
     edit_text: str | None = None
     narration: str | None = None
+    bgm: str | None = None
     for ln in memo.splitlines():
         s = ln.strip()
         if s.startswith("編集：") or s.startswith("編集:"):
@@ -107,8 +108,11 @@ def split_memo_edit(memo: str) -> tuple[str, str | None, str | None]:
         if s.startswith("ナレーション：") or s.startswith("ナレーション:"):
             narration = s[len("ナレーション"):].lstrip("：:").strip()
             continue
+        if s.startswith("BGM：") or s.startswith("BGM:"):
+            bgm = s[len("BGM"):].lstrip("：:").strip()
+            continue
         body_lines.append(ln)
-    return "\n".join(body_lines).strip(), edit_text, narration
+    return "\n".join(body_lines).strip(), edit_text, narration, bgm
 
 
 def parse_reject(content: str) -> str | None:
@@ -278,10 +282,11 @@ class VlogWatcher:
                         target = named[0]
                 if target is not None:
                     path, req = target
-                    body, edit_text, narration = split_memo_edit(memo)
+                    body, edit_text, narration, bgm = split_memo_edit(memo)
                     req["memo"] = body
                     req["edit"] = edit_text
                     req["narration"] = narration
+                    req["bgm"] = bgm
                     req["state"] = "memo_ready"
                     _save(path, req)
                     print(f"vlog: screening memo received for "
@@ -419,6 +424,43 @@ def _apply_narration(out_dir: Path, path: Path, req: dict) -> None:
     print(f"vlog: narration laid ({member}): {m.group(2)}", flush=True)
 
 
+def _apply_bgm(out_dir: Path, path: Path, req: dict) -> None:
+    """Lay the house BGM pattern under the cut, replacing the
+    video model's audio. With narration, the voice sidechains
+    the music down while speaking (trial values 2026-12-22).
+    Failure keeps the current audio; BGM never blocks screening."""
+    import subprocess
+    import bgm as bgm_mod
+    wav = bgm_mod.ensure_bgm(req["bgm"], _req_dir(out_dir) / "bgm")
+    if wav is None:
+        print(f"vlog: bgm pattern unknown: {req['bgm']!r}", flush=True)
+        return
+    src = _req_dir(out_dir) / req["edited_file"]
+    out_video = _req_dir(out_dir) / f"{path.stem}-bgm.mp4"
+    narr = _req_dir(out_dir) / f"{path.stem}-narration.wav"
+    if req.get("narration_member") and narr.exists():
+        cmd = ["ffmpeg", "-y", "-i", str(src), "-i", str(wav),
+               "-i", str(narr), "-filter_complex",
+               "[1:a]volume=0.55[bg];[2:a]asplit=2[voice][sc];"
+               "[bg][sc]sidechaincompress=threshold=0.015:ratio=10:"
+               "attack=15:release=700[ducked];"
+               "[ducked][voice]amix=inputs=2:duration=first:"
+               "dropout_transition=0,alimiter=limit=0.89[a]",
+               "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+               "-shortest", str(out_video)]
+    else:
+        cmd = ["ffmpeg", "-y", "-i", str(src), "-i", str(wav),
+               "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+               "-af", "volume=0.55,afade=t=out:st=4.2:d=0.8",
+               "-shortest", str(out_video)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        print(f"vlog: bgm mux failed: {r.stderr[-300:]}", flush=True)
+        return
+    req["edited_file"] = out_video.name
+    print(f"vlog: bgm laid ({req['bgm']})", flush=True)
+
+
 def run_edit(out_dir: Path, poster) -> bool:
     """Apply the memo's edit instruction to the oldest memo-ready
     take. Passthrough when there is no instruction. Failure closes
@@ -446,6 +488,8 @@ def run_edit(out_dir: Path, poster) -> bool:
         req["edit_spec"] = spec
         if req.get("narration"):
             _apply_narration(out_dir, path, req)
+        if req.get("bgm"):
+            _apply_bgm(out_dir, path, req)
         req["state"] = "edited"
         print(f"vlog: edit done '{req['title']}' -> {req['edited_file']}",
               flush=True)

@@ -89,19 +89,26 @@ def parse_memo(content: str) -> str | None:
     return memo or None
 
 
-def split_memo_edit(memo: str) -> tuple[str, str | None]:
-    """Split the 編集： line out of a screening memo. The memo body
-    (what the diary cycle reads) never carries the
-    edit instruction; the edit text is stored separately."""
+def split_memo_edit(memo: str) -> tuple[str, str | None, str | None]:
+    """Split the 編集： and ナレーション： lines out of a screening
+    memo. The memo body (what the diary cycle reads) never carries
+    either instruction; both are stored separately. Narration is
+    「ナレーション：<名前>「<台詞>」」 — the house generates that
+    member's Irodori voice and lays it over the screened cut
+    (るる, 2026-12-22: a speaking scene should use her real voice)."""
     body_lines: list[str] = []
     edit_text: str | None = None
+    narration: str | None = None
     for ln in memo.splitlines():
         s = ln.strip()
         if s.startswith("編集：") or s.startswith("編集:"):
             edit_text = s[len("編集"):].lstrip("：:").strip()
             continue
+        if s.startswith("ナレーション：") or s.startswith("ナレーション:"):
+            narration = s[len("ナレーション"):].lstrip("：:").strip()
+            continue
         body_lines.append(ln)
-    return "\n".join(body_lines).strip(), edit_text
+    return "\n".join(body_lines).strip(), edit_text, narration
 
 
 def parse_reject(content: str) -> str | None:
@@ -271,9 +278,10 @@ class VlogWatcher:
                         target = named[0]
                 if target is not None:
                     path, req = target
-                    body, edit_text = split_memo_edit(memo)
+                    body, edit_text, narration = split_memo_edit(memo)
                     req["memo"] = body
                     req["edit"] = edit_text
+                    req["narration"] = narration
                     req["state"] = "memo_ready"
                     _save(path, req)
                     print(f"vlog: screening memo received for "
@@ -376,6 +384,41 @@ def run_stage1(out_dir: Path, video, poster) -> bool:
     return True
 
 
+def _apply_narration(out_dir: Path, path: Path, req: dict) -> None:
+    """Generate the narration line in the named member's Irodori
+    voice and replace the cut's audio with it. Failure keeps the
+    original audio and is logged — narration never blocks a
+    screening."""
+    import subprocess
+    import voicesupply
+    from personas import PERSONAS
+    m = re.match(r"(.+?)「(.+)」", req["narration"])
+    if not m:
+        print(f"vlog: narration unparsable: {req['narration']!r}",
+              flush=True)
+        return
+    by_name = {p["name"]: p["id"] for p in PERSONAS}
+    member = by_name.get(m.group(1).strip(), m.group(1).strip())
+    wav = _req_dir(out_dir) / f"{path.stem}-narration.wav"
+    if voicesupply.generate_voice(member, m.group(2), wav) is None:
+        print(f"vlog: narration voice failed ({member})", flush=True)
+        return
+    src = _req_dir(out_dir) / req["edited_file"]
+    out_video = _req_dir(out_dir) / f"{path.stem}-narrated.mp4"
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-i", str(src), "-i", str(wav),
+         "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+         "-af", "apad", "-shortest", str(out_video)],
+        capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        print(f"vlog: narration mux failed: {r.stderr[-300:]}",
+              flush=True)
+        return
+    req["edited_file"] = out_video.name
+    req["narration_member"] = member
+    print(f"vlog: narration laid ({member}): {m.group(2)}", flush=True)
+
+
 def run_edit(out_dir: Path, poster) -> bool:
     """Apply the memo's edit instruction to the oldest memo-ready
     take. Passthrough when there is no instruction. Failure closes
@@ -401,6 +444,8 @@ def run_edit(out_dir: Path, poster) -> bool:
                 edit_mod.extract_cover(out_video, spec["cover"], cover)
                 req["cover_file"] = cover.name
         req["edit_spec"] = spec
+        if req.get("narration"):
+            _apply_narration(out_dir, path, req)
         req["state"] = "edited"
         print(f"vlog: edit done '{req['title']}' -> {req['edited_file']}",
               flush=True)

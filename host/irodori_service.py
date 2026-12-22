@@ -14,6 +14,7 @@ Env: IRODORI_PORT (8899), IRODORI_CHECKPOINT
 """
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -34,8 +35,10 @@ def generate(member: str, text: str, seed: int) -> bytes:
         raise ValueError(f"no reference voice for {member}")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "out.wav"
+        uv = shutil.which("uv") or str(
+            Path.home() / ".local" / "bin" / "uv")
         subprocess.run(
-            ["uv", "run", "--no-sync", "python", "infer.py",
+            [uv, "run", "--no-sync", "python", "infer.py",
              "--hf-checkpoint", CHECKPOINT,
              "--ref-wav", str(ref.resolve()),
              "--text", text,
@@ -61,6 +64,7 @@ class Handler(BaseHTTPRequestHandler):
             wav = generate(body["member"], body["text"],
                            int(body.get("seed", 20261221)))
         except Exception as e:
+            print(f"irodori: generate failed: {e!r}", flush=True)
             self.send_response(500); self.end_headers()
             self.wfile.write(str(e).encode()); return
         self.send_response(200)

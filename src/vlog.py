@@ -424,41 +424,48 @@ def _apply_narration(out_dir: Path, path: Path, req: dict) -> None:
     print(f"vlog: narration laid ({member}): {m.group(2)}", flush=True)
 
 
+BGM_OPT_OUT = {"なし", "無し", "none", "off"}
+
+
+def bgm_pattern_for(req: dict) -> str | None:
+    """The BGM pattern for a screened cut. House BGM is the
+    standard sound from 2026-12-23 (るる: the model's small
+    environmental sounds may go; the house's own music comes
+    in). The memo's 「BGM：<pattern>」 still chooses, and
+    「BGM：なし」 keeps the model's track for a scene whose
+    own sound is the subject. With no line, the scene's time
+    of day in its title/theme decides."""
+    explicit = (req.get("bgm") or "").strip()
+    if explicit:
+        return None if explicit.lower() in BGM_OPT_OUT else explicit
+    text = " ".join(str(req.get(k) or "")
+                    for k in ("title", "theme", "intent"))
+    if any(w in text for w in ("慌ただしい", "急いで", "駆け足")):
+        return "慌ただしい"
+    if any(w in text for w in ("夜", "夕方", "夕暮れ", "月明かり")):
+        return "夜"
+    if "朝" in text:
+        return "朝"
+    if any(w in text for w in ("楽しい", "はしゃぐ", "跳ね")):
+        return "楽しい"
+    return "昼"
+
+
 def _apply_bgm(out_dir: Path, path: Path, req: dict) -> None:
     """Lay the house BGM pattern under the cut, replacing the
     video model's audio. With narration, the voice sidechains
     the music down while speaking (trial values 2026-12-22).
     Failure keeps the current audio; BGM never blocks screening."""
-    import subprocess
     import bgm as bgm_mod
-    wav = bgm_mod.ensure_bgm(req["bgm"], _req_dir(out_dir) / "bgm")
-    if wav is None:
-        print(f"vlog: bgm pattern unknown: {req['bgm']!r}", flush=True)
-        return
     src = _req_dir(out_dir) / req["edited_file"]
     out_video = _req_dir(out_dir) / f"{path.stem}-bgm.mp4"
     narr = _req_dir(out_dir) / f"{path.stem}-narration.wav"
-    if req.get("narration_member") and narr.exists():
-        cmd = ["ffmpeg", "-y", "-i", str(src), "-i", str(wav),
-               "-i", str(narr), "-filter_complex",
-               "[1:a]volume=0.55[bg];[2:a]asplit=2[voice][sc];"
-               "[bg][sc]sidechaincompress=threshold=0.015:ratio=10:"
-               "attack=15:release=700[ducked];"
-               "[ducked][voice]amix=inputs=2:duration=first:"
-               "dropout_transition=0,alimiter=limit=0.89[a]",
-               "-map", "0:v", "-map", "[a]", "-c:v", "copy",
-               "-shortest", str(out_video)]
-    else:
-        cmd = ["ffmpeg", "-y", "-i", str(src), "-i", str(wav),
-               "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-               "-af", "volume=0.55,afade=t=out:st=4.2:d=0.8",
-               "-shortest", str(out_video)]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if r.returncode != 0:
-        print(f"vlog: bgm mux failed: {r.stderr[-300:]}", flush=True)
-        return
-    req["edited_file"] = out_video.name
-    print(f"vlog: bgm laid ({req['bgm']})", flush=True)
+    voice = narr if (req.get("narration_member")
+                     and narr.exists()) else None
+    if bgm_mod.lay_under_video(src, req["bgm"], out_video,
+                               _req_dir(out_dir) / "bgm",
+                               voice_wav=voice):
+        req["edited_file"] = out_video.name
 
 
 def run_edit(out_dir: Path, poster) -> bool:
@@ -488,7 +495,9 @@ def run_edit(out_dir: Path, poster) -> bool:
         req["edit_spec"] = spec
         if req.get("narration"):
             _apply_narration(out_dir, path, req)
-        if req.get("bgm"):
+        pattern = bgm_pattern_for(req)
+        if pattern:
+            req["bgm"] = pattern
             _apply_bgm(out_dir, path, req)
         req["state"] = "edited"
         print(f"vlog: edit done '{req['title']}' -> {req['edited_file']}",

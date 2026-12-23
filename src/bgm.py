@@ -152,3 +152,81 @@ def ensure_bgm(pattern: str, cache_dir) -> "Path | None":
     if not out.exists():
         render(name, PATTERNS[name], out)
     return out
+
+
+def lay_under_video(video_path, pattern: str, out_path, cache_dir,
+                    voice_wav=None, use_video_audio: bool = False,
+                    volume: float = 0.55) -> bool:
+    """Lay a house BGM pattern under a video cut.
+
+    The video model's own sound is replaced: with a voice (a wav,
+    or the video's own audio track when ``use_video_audio``) the
+    music sidechains down while she speaks; without one the BGM
+    is the cut's only sound. Small environmental sounds the model
+    happened to make (a bell, a cup) go away with its track —
+    accepted by るる on 2026-12-23 in favour of the house's own
+    music. Returns False on any failure; callers keep the
+    original cut, so BGM never blocks a screening or a greeting.
+    """
+    import subprocess
+    from pathlib import Path
+    video_path, out_path = Path(video_path), Path(out_path)
+    wav = ensure_bgm(pattern, cache_dir)
+    if wav is None:
+        print(f"bgm: pattern unknown: {pattern!r}", flush=True)
+        return False
+    duration = 5.0
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "format=duration", "-of", "csv=p=0", str(video_path)],
+            capture_output=True, text=True, timeout=30)
+        duration = float(r.stdout.strip())
+    except Exception:
+        pass
+    fade_start = max(0.0, duration - 0.8)
+    # Trim/pad every audio leg to the video's length: a duty
+    # voice is shorter than its cut (the closing gesture follows
+    # the line), and -shortest would cut that gesture off.
+    bg = (f"[1:a]volume={volume},"
+          f"afade=t=out:st={fade_start:.2f}:d=0.8,"
+          f"atrim=0:{duration:.3f}[bg]")
+    if voice_wav:
+        cmd = ["ffmpeg", "-y", "-i", str(video_path), "-i", str(wav),
+               "-i", str(voice_wav), "-filter_complex",
+               bg + f";[2:a]apad,atrim=0:{duration:.3f},"
+               "asplit=2[voice][sc];"
+               "[bg][sc]sidechaincompress=threshold=0.015:ratio=10:"
+               "attack=15:release=700[ducked];"
+               "[ducked][voice]amix=inputs=2:duration=first:"
+               "dropout_transition=0,alimiter=limit=0.89[a]",
+               "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+               str(out_path)]
+    elif use_video_audio:
+        cmd = ["ffmpeg", "-y", "-i", str(video_path), "-i", str(wav),
+               "-filter_complex",
+               bg + ";[0:a]asplit=2[voice][sc];"
+               "[bg][sc]sidechaincompress=threshold=0.015:ratio=10:"
+               "attack=15:release=700[ducked];"
+               "[ducked][voice]amix=inputs=2:duration=first:"
+               "dropout_transition=0,alimiter=limit=0.89[a]",
+               "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+               str(out_path)]
+    else:
+        cmd = ["ffmpeg", "-y", "-i", str(video_path), "-i", str(wav),
+               "-filter_complex", bg.replace("[bg]", "[a]"),
+               "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+               str(out_path)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=180)
+    except Exception as e:
+        print(f"bgm: mux failed ({pattern}): {e}", flush=True)
+        return False
+    if r.returncode != 0:
+        print(f"bgm: mux failed ({pattern}): {r.stderr[-300:]}",
+              flush=True)
+        return False
+    print(f"bgm: laid ({pattern}) under {video_path.name}",
+          flush=True)
+    return True

@@ -228,6 +228,27 @@ class Day:
                 print(f"video failed for {slot} duty, falling back to voice: {e}")
                 video_path = None
         if video_path:
+            # House BGM under the greeting (2026-12-23, るる:
+            # the model's small environmental sounds may go;
+            # Luna's own music comes in). Morning pattern in
+            # the morning, night pattern in the evening, ducked
+            # under her voice. Failure keeps the rendered cut —
+            # BGM never blocks a greeting.
+            try:
+                import bgm as bgm_mod
+                pattern = "朝" if slot == "morning" else "夜"
+                bgm_video = (Path(video_path).parent
+                             / f"{Path(video_path).stem}-bgm.mp4")
+                if bgm_mod.lay_under_video(
+                        video_path, pattern, bgm_video,
+                        self.out_dir / "bgm",
+                        voice_wav=voice_wav or None,
+                        use_video_audio=not voice_wav,
+                        volume=0.42):
+                    video_path = bgm_video
+                    self.result.setdefault("bgm", {})[slot] = pattern
+            except Exception as e:
+                print(f"duty bgm failed for {slot}: {e}", flush=True)
             self.result.setdefault("video", {})[slot] = str(video_path)
         if video_path is None and self.voice is not None:
             voice_path = self.voice.synthesize(

@@ -17,8 +17,8 @@ import cycle  # noqa: E402
 import edit as edit_mod  # noqa: E402
 import vlog  # noqa: E402
 from poster import ConsolePoster  # noqa: E402
-from vlog import (VlogWatcher, parse_memo, parse_reject,  # noqa: E402
-                  parse_vlog_request, split_memo_edit)
+from vlog import (VlogWatcher, bgm_pattern_for, parse_memo,  # noqa: E402
+                  parse_reject, parse_vlog_request, split_memo_edit)
 
 REQUEST = """vlog：朝の光のなかで
 意図：お家の朝の静けさを見せたい
@@ -90,6 +90,16 @@ def main():
     body, edit_text, _narr, _bgm = split_memo_edit(parse_memo(MEMO_EDIT))
     assert "編集" not in body and "微笑む" in body, body
     assert edit_text == "ループ、表紙：2.5", edit_text
+
+    # House BGM is the standard sound (2026-12-23): the memo
+    # chooses, 「BGM：なし」 keeps the model's track, and with
+    # no line the scene's time of day decides.
+    assert bgm_pattern_for({"bgm": "楽しい", "title": "夜"}) == "楽しい"
+    assert bgm_pattern_for({"bgm": "なし", "title": "夜"}) is None
+    assert bgm_pattern_for({"title": "水曜の朝にリボンを結ぶ"}) == "朝"
+    assert bgm_pattern_for({"title": "火曜の夜に靴下を掛ける"}) == "夜"
+    assert bgm_pattern_for({"title": "夕方にこたつでみかん"}) == "夜"
+    assert bgm_pattern_for({"title": "昼に手紙を書く"}) == "昼"
     spec = edit_mod.parse_edit_spec(edit_text)
     assert spec["loop"] is True and spec["cover"] == 2.5, spec
     spec2 = edit_mod.parse_edit_spec("トリミング：1.0-4.0、速度：0.5")

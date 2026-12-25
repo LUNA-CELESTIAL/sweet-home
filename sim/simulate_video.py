@@ -90,6 +90,9 @@ def main():
                                weather=rainy)
         assert 'speaking the phrase: "おはよう。傘を持ってね。"' in p, p
         assert "lip sync" in p and "rain droplets" in p, p
+        # Opening guard: never linger on the reference as a sheet.
+        assert "first frame is already inside the scene" in p, p
+        assert "character sheet" in p and "white background" in p, p
         out2 = client.generate(by_id("luna"), "morning", 7, Path(td) / "out2.mp4",
                                speech="おはよう。傘を持ってね。", weather=rainy, duration=10)
         sent2 = SEEN["prompt"]["prompt"]["1"]["inputs"]

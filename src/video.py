@@ -109,6 +109,13 @@ def build_video_prompt(member: dict, slot: str, speech: str | None = None,
         f"Cinematic 2D anime motion starting from <Picture 1>. The character is {look}. "
         f"Maintain exact character design, face, and clothing from <Picture 1>. "
         f"Natural lip sync animation, speaking in Japanese. {mood}. "
+        # Opening guard (2026-12-25): Spica's duty held the reference
+        # image as a white-background character sheet for ~2s before
+        # entering the scene. The reference is identity only; the
+        # first frame must already be inside the staged scene.
+        f"The first frame is already inside the scene below, mid-action. "
+        f"Never show the reference image itself, a character sheet, a plain "
+        f"white background, symbols, or text. "
         f"Smooth animation, high quality, zero distortion.\n\n"
         f"[0.00s-{speak_end:.2f}s] {pose}, speaking the phrase: \"{speech}\".\n\n"
         f"[{speak_end:.2f}s-{duration:.2f}s] {closing}."

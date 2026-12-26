@@ -115,6 +115,90 @@ def print_queue_inventory(out_dir: Path) -> None:
         print(f"queue: inventory failed: {e}", flush=True)
 
 
+def _start_discord_watchers_once(cfg: dict, poster, TZ) -> None:
+    """Start every Discord watcher. The first two calls fetch the bot
+    and guild ids the watchers need to know whose posts count."""
+    import threading
+    import urllib.request as _u
+    from control import DiscordControl
+
+    def _get(path):
+        req = _u.Request(f"https://discord.com/api/v10{path}",
+                         headers={"Authorization": poster.token,
+                                  "User-Agent": "sweet-home/0.1"})
+        with _u.urlopen(req, timeout=30) as res:
+            return json.loads(res.read())
+
+    me = _get("/users/@me")
+    guild = _get(f"/guilds/{cfg['DISCORD_GUILD_ID']}")
+    allowed = {str(guild["owner_id"]), str(me["id"])}
+    control = DiscordControl(
+        cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
+        ROOT / "out" / "PAUSE", poster,
+        ROOT / "out" / "control-state.json", allowed)
+    threading.Thread(target=control.run_forever, daemon=True).start()
+    print("discord control: listening in the work channel", flush=True)
+    from shares import SharesWatcher
+    watcher = SharesWatcher(
+        cfg["DISCORD_BOT_TOKEN"],
+        [cfg["DISCORD_CHANNEL_LIVING_ID"], cfg["DISCORD_CHANNEL_VLOG_ID"]],
+        str(guild["owner_id"]), ROOT / "out",
+        ROOT / "out" / "shares-state.json", TZ)
+    threading.Thread(target=watcher.run_forever, daemon=True).start()
+    print("shares watcher: listening in living/vlog", flush=True)
+    from experiment import ExperimentWatcher
+    exp_watcher = ExperimentWatcher(
+        cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
+        ROOT / "out", ROOT / "out" / "experiment-state.json", allowed)
+    threading.Thread(target=exp_watcher.run_forever, daemon=True).start()
+    print("experiment watcher: listening in the work channel", flush=True)
+    from vlog import VlogWatcher
+    vlog_watcher = VlogWatcher(
+        cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
+        ROOT / "out", ROOT / "out" / "vlog-state.json", allowed)
+    threading.Thread(target=vlog_watcher.run_forever, daemon=True).start()
+    print("vlog watcher: listening in the work channel", flush=True)
+    from dutyprompt import DutyPromptWatcher
+    duty_watcher = DutyPromptWatcher(
+        cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
+        ROOT / "out", ROOT / "out" / "dutyprompt-state.json", allowed)
+    threading.Thread(target=duty_watcher.run_forever, daemon=True).start()
+    print("duty prompt watcher: listening in the work channel", flush=True)
+
+
+def start_discord_watchers(cfg: dict, poster, TZ, setup=None,
+                           sleep=time.sleep, retry_seconds: int = 60) -> bool:
+    """Start the watchers, retrying while Discord is unreachable.
+
+    2026-12-26: the house booted before DNS was ready, the id fetch
+    failed, and every watcher silently never started — duty still
+    ran, but vlog requests sat unpicked for hours. A network failure
+    at boot is transient, so keep trying once a minute; the watchers
+    catch up from their saved last_seen once they are up. A
+    non-network failure (bad config) will not heal, so report it and
+    stop instead of looping."""
+    setup = setup or _start_discord_watchers_once
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            setup(cfg, poster, TZ)
+        except OSError as e:
+            if attempt == 1:
+                print(f"discord watchers unavailable (house continues, "
+                      f"retrying every {retry_seconds}s): {e}", flush=True)
+            sleep(retry_seconds)
+            continue
+        except Exception as e:
+            print(f"discord watchers unavailable (house continues): {e}",
+                  flush=True)
+            return False
+        if attempt > 1:
+            print(f"discord watchers: listening after {attempt} attempts",
+                  flush=True)
+        return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
@@ -149,62 +233,14 @@ def main():
     if args.serve:
         TZ = house_tz(cfg)
         if live:
-            # Discord-side pause control: poll #作業場 for 止めて /
-            # 再開して from the guild owner (or from the bot account,
-            # Luna's relay) and work the out/PAUSE switch. Failure to
-            # set it up never stops the house.
-            try:
-                import threading
-                import urllib.request as _u
-                from control import DiscordControl
-
-                def _get(path):
-                    req = _u.Request(f"https://discord.com/api/v10{path}",
-                                     headers={"Authorization": poster.token,
-                                              "User-Agent": "sweet-home/0.1"})
-                    with _u.urlopen(req, timeout=30) as res:
-                        return json.loads(res.read())
-
-                me = _get("/users/@me")
-                guild = _get(f"/guilds/{cfg['DISCORD_GUILD_ID']}")
-                control = DiscordControl(
-                    cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
-                    ROOT / "out" / "PAUSE", poster,
-                    ROOT / "out" / "control-state.json",
-                    {str(guild["owner_id"]), str(me["id"])})
-                threading.Thread(target=control.run_forever, daemon=True).start()
-                print("discord control: listening in the work channel")
-                from shares import SharesWatcher
-                watcher = SharesWatcher(
-                    cfg["DISCORD_BOT_TOKEN"],
-                    [cfg["DISCORD_CHANNEL_LIVING_ID"], cfg["DISCORD_CHANNEL_VLOG_ID"]],
-                    str(guild["owner_id"]), ROOT / "out",
-                    ROOT / "out" / "shares-state.json", TZ)
-                threading.Thread(target=watcher.run_forever, daemon=True).start()
-                print("shares watcher: listening in living/vlog")
-                from experiment import ExperimentWatcher
-                exp_watcher = ExperimentWatcher(
-                    cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
-                    ROOT / "out", ROOT / "out" / "experiment-state.json",
-                    {str(guild["owner_id"]), str(me["id"])})
-                threading.Thread(target=exp_watcher.run_forever, daemon=True).start()
-                print("experiment watcher: listening in the work channel")
-                from vlog import VlogWatcher
-                vlog_watcher = VlogWatcher(
-                    cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
-                    ROOT / "out", ROOT / "out" / "vlog-state.json",
-                    {str(guild["owner_id"]), str(me["id"])})
-                threading.Thread(target=vlog_watcher.run_forever, daemon=True).start()
-                print("vlog watcher: listening in the work channel")
-                from dutyprompt import DutyPromptWatcher
-                duty_watcher = DutyPromptWatcher(
-                    cfg["DISCORD_BOT_TOKEN"], cfg["DISCORD_CHANNEL_WORK_ID"],
-                    ROOT / "out", ROOT / "out" / "dutyprompt-state.json",
-                    {str(guild["owner_id"]), str(me["id"])})
-                threading.Thread(target=duty_watcher.run_forever, daemon=True).start()
-                print("duty prompt watcher: listening in the work channel")
-            except Exception as e:
-                print(f"discord control unavailable (house continues): {e}")
+            # Discord-side watchers (pause control, shares, experiment,
+            # vlog, duty prompts) run in their own thread so a slow or
+            # unreachable Discord at boot never delays the house, and
+            # start_discord_watchers retries until they are up.
+            import threading
+            threading.Thread(
+                target=start_discord_watchers, args=(cfg, poster, TZ),
+                daemon=True).start()
         # Plan-driven: each part of the day runs at its planned time,
         # heavy jobs keep their interval (enforced again inside the
         # video client), and the thermal guard can drop skippable

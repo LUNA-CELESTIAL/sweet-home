@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from day import Day, run_day  # noqa: E402
 from llm import FakeLLM  # noqa: E402
-from main import DEMO_EVENTS, DEMO_SEED  # noqa: E402
+from main import DEMO_EVENTS, DEMO_SEED, start_discord_watchers  # noqa: E402
 from poster import ConsolePoster  # noqa: E402
 
 
@@ -88,6 +88,28 @@ def main():
         d2 = Day(FakeLLM({}), ConsolePoster(), datetime.date(2026, 11, 30),
                  None, None, [], out)
         assert [e["topic"] for e in d2.events] == ["朝の当番"], d2.events
+
+    # Watcher startup retry (2026-12-26): DNS not ready at boot used
+    # to leave every watcher unstarted while the house ran on. A
+    # network failure retries; a config failure does not loop.
+    calls = {"n": 0}
+
+    def flaky_setup(cfg, poster, TZ):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise OSError("Temporary failure in name resolution")
+
+    sleeps = []
+    assert start_discord_watchers({}, None, None, setup=flaky_setup,
+                                  sleep=sleeps.append) is True
+    assert calls["n"] == 3 and sleeps == [60, 60], (calls, sleeps)
+
+    def bad_setup(cfg, poster, TZ):
+        raise KeyError("DISCORD_GUILD_ID")
+
+    assert start_discord_watchers({}, None, None, setup=bad_setup,
+                                  sleep=sleeps.append) is False
+    assert sleeps == [60, 60], sleeps
 
     print("ALL CHECKS PASSED")
 

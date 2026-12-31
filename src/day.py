@@ -250,12 +250,26 @@ class Day:
             except Exception as e:
                 print(f"duty bgm failed for {slot}: {e}", flush=True)
             self.result.setdefault("video", {})[slot] = str(video_path)
-        if video_path is None and self.voice is not None:
-            voice_path = self.voice.synthesize(
-                member["id"], text,
-                self.out_dir / "voice" / f"{self.date.isoformat()}-{slot}.wav")
-            if voice_path:
+        if video_path is None:
+            # Voice-only greeting: the prepared Irodori wav is the
+            # member's own voice, so it goes out as-is before
+            # VOICEVOX is even considered (2027-01-01 fix: on
+            # 2026-12-31 evening the video render could not reach
+            # ComfyUI and Sirius greeted in VOICEVOX instead of
+            # her own voice). VOICEVOX stays the fallback for when
+            # no wav was prepared; members without a VOICEVOX
+            # speaker id post text only, as before.
+            if voice_wav and Path(voice_wav).exists():
+                voice_path = voice_wav
                 self.result.setdefault("voice", {})[slot] = str(voice_path)
+                print(f"duty voice: {slot} posted voice-only "
+                      f"(prepared wav)", flush=True)
+            elif self.voice is not None:
+                voice_path = self.voice.synthesize(
+                    member["id"], text,
+                    self.out_dir / "voice" / f"{self.date.isoformat()}-{slot}.wav")
+                if voice_path:
+                    self.result.setdefault("voice", {})[slot] = str(voice_path)
         self.poster.post("duty", member["name"], text, file_path=video_path or voice_path)
 
     def _release(self):

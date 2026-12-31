@@ -9,8 +9,10 @@ Ruru's machine), configured by env — never hardcoded:
                      {member} {seed} placeholders
   IRODORI_REF_DIR    directory holding <member>.wav references
 Until both are set this module is inert and duty falls back
-exactly as before (attached wav -> B -> C -> H3 -> VOICEVOX
--> text). F0 inspection: median F0 within ±15% of the
+exactly as before (attached wav -> B -> C -> H3 -> prepared
+wav posted voice-only -> VOICEVOX -> text; the voice-only
+step added 2027-01-01 so a video-render outage still greets
+in the member's own voice). F0 inspection: median F0 within ±15% of the
 reference, else regenerate; of the candidates, the nearest
 wins (2026-12-18 rule).
 """

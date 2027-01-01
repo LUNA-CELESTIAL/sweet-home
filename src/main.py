@@ -393,8 +393,15 @@ def main():
                 # Free-time work, one piece per gap, under the same
                 # promises: not while paused, not while hot. The
                 # video client itself adds pace and queue-wait.
-                # Order: experiments, then vlog stage 1 (render),
-                # then vlog stage 2 (screening).
+                # Order: experiments, then vlog edit + stage 2
+                # (screening), then vlog stage 1 (render). The
+                # screening side is light (voice + BGM mux, no
+                # ComfyUI), while a render holds the executor
+                # through its 30-minute pace wait — with renders
+                # first, a steady stream of new requests starved
+                # the screenings for hours (2027-01-01: takes
+                # 341-344 waited while 342-344 rendered, and the
+                # evening duty itself was pace-delayed).
                 # The no-work outcomes are logged only when they
                 # change, so the log shows state, not noise; pieces
                 # that run log themselves in their own modules.
@@ -452,9 +459,6 @@ def main():
                          "free time: maintenance day — vlog resting")
                     return False
                 import vlog as _vlog
-                if _vlog.run_stage1(ROOT / "out", video, poster):
-                    idle_state["last"] = "ran"
-                    return True
                 if _vlog.run_edit(ROOT / "out", poster):
                     idle_state["last"] = "ran"
                     return True
@@ -462,6 +466,9 @@ def main():
                                          int(now_minutes()))
                 if event is not None:
                     day.record(event)
+                    idle_state["last"] = "ran"
+                    return True
+                if _vlog.run_stage1(ROOT / "out", video, poster):
                     idle_state["last"] = "ran"
                     return True
                 if _vlog.run_stagnation_check(ROOT / "out", poster):
